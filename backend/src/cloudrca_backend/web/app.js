@@ -52,6 +52,58 @@ function outcomeStatus(outcome) {
 const confidence = (value) => (value && typeof value === "object" ? `${titleCase(value.level || "n/a")} (${value.score ?? "n/a"})` : "—");
 const summaryOf = (payload) => tidy(payload.summary || payload.probable_root_cause || payload.incident_id || "Incident");
 
+const REVIEW_KEY_PREFIX = "roottrace-review-";
+const isReviewDecision = (value) => value === "accepted" || value === "rejected";
+function loadReview(incidentId) {
+  if (!incidentId) return {};
+  try {
+    const raw = localStorage.getItem(`${REVIEW_KEY_PREFIX}${incidentId}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    return Object.fromEntries(Object.entries(parsed).filter(([, value]) => isReviewDecision(value)));
+  } catch {
+    return {};
+  }
+}
+function saveReview(incidentId, review) {
+  if (!incidentId) return;
+  try {
+    localStorage.setItem(`${REVIEW_KEY_PREFIX}${incidentId}`, JSON.stringify(review));
+  } catch { /* localStorage may be unavailable or full */ }
+}
+function reviewSummaryText(review, altCount) {
+  const rootDecision = isReviewDecision(review.root) ? review.root : null;
+  let altAccepted = 0;
+  let altRejected = 0;
+  for (let i = 0; i < altCount; i++) {
+    const decision = review[`alt-${i}`];
+    if (decision === "accepted") altAccepted++;
+    else if (decision === "rejected") altRejected++;
+  }
+  if (!rootDecision && altAccepted === 0 && altRejected === 0) return "Engineer review: no decisions recorded.";
+  const rootPart = rootDecision ? `root cause ${rootDecision}` : "root cause not reviewed";
+  if (altCount === 0) return `Engineer review: ${rootPart}.`;
+  const noun = altCount === 1 ? "alternative" : "alternatives";
+  const altParts = [];
+  if (altAccepted > 0) altParts.push(`${altAccepted} of ${altCount} ${noun} accepted`);
+  if (altRejected > 0) altParts.push(`${altRejected} of ${altCount} ${noun} rejected`);
+  if (!altParts.length) altParts.push(`0 of ${altCount} ${noun} reviewed`);
+  return `Engineer review: ${rootPart}, ${altParts.join(", ")}.`;
+}
+function reviewBadgeHtml(decision) {
+  if (decision === "accepted") return '<span class="badge green review-badge">Accepted</span>';
+  if (decision === "rejected") return '<span class="badge red review-badge">Rejected</span>';
+  return "";
+}
+function reviewButtonsHtml(key, decision, targetLabel) {
+  const decisionButtons = [["accepted", "Accept"], ["rejected", "Reject"]]
+    .map(([value, label]) => `<button type="button" class="btn-review" data-review-key="${esc(key)}" data-review-decision="${value}" aria-pressed="${decision === value}" aria-label="${esc(`${label} ${targetLabel}`)}">${label}</button>`)
+    .join("");
+  const clearButton = `<button type="button" class="btn-review" data-review-key="${esc(key)}" data-review-action="clear" aria-label="${esc(`Clear decision for ${targetLabel}`)}"${decision ? "" : " disabled"}>Clear</button>`;
+  return `${decisionButtons}${clearButton}`;
+}
+
 async function api(path, options) {
   const response = await fetch(`${API}${path}`, options);
   if (!response.ok) {
@@ -250,28 +302,82 @@ async function renderIncident(id) {
     ["Confidence", esc(report ? confidence(report.confidence) : "—")], ["Model", esc(report?.runtime?.model || "—")],
   ].map(([k, v]) => `<div><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
 
-  const tabs = [["cause", "Root cause and fixes"], ["agents", "How the agents worked"], ["timeline", "Timeline"], ["evidence", `Evidence (${data.events.length})`], ["findings", `Findings (${data.findings.length})`]];
-  const panels = {
-    cause: report ? `<div class="stack">
-        <div class="root"><div class="k">Probable root cause (hypothesis)</div><p>${esc(tidy(report.probable_root_cause))}</p></div>
+  const reviewId = incident.artifact_id || p.incident_id || id;
+  const review = loadReview(reviewId);
+  const alternatives = report?.alternative_hypotheses || [];
+  const renderCausePanel = () => {
+    if (!report) {
+      return `<div class="alert info">${ICON.info}<div><b>No root cause report for this incident.</b>${esc(tidy(p.uncertainty || "The analysis did not produce a report."))}</div></div>`;
+    }
+    const rootDecision = isReviewDecision(review.root) ? review.root : null;
+    return `<div class="stack">
+        <div class="review-summary" id="review-summary" aria-live="polite">${esc(reviewSummaryText(review, alternatives.length))}</div>
+        <div class="root" data-hypothesis="root">
+          <div class="hypothesis-head"><div class="k">Probable root cause (hypothesis)</div><span data-review-badge>${reviewBadgeHtml(rootDecision)}</span></div>
+          <p>${esc(tidy(report.probable_root_cause))}</p>
+          <div class="review-actions" role="group" aria-label="Review probable root cause">${reviewButtonsHtml("root", rootDecision, "probable root cause")}</div>
+        </div>
         ${(report.remediations || []).length ? `<div><h3 style="font-size:16px;margin:0 0 8px">Suggested fixes</h3><div class="table-wrap" style="border:1px solid var(--line);border-radius:8px"><table><thead><tr><th>Type</th><th>Action</th><th>Why</th></tr></thead><tbody>${report.remediations.map((f) => `<tr><td><span class="badge ${f.kind === "mitigate" ? "amber" : f.kind === "investigate" ? "" : "blue"}">${esc(titleCase(f.kind))}</span><div class="muted" style="font-size:12px;margin-top:4px">${esc(layerName(f.layer))}</div></td><td>${esc(tidy(f.action))}</td><td class="muted">${esc(tidy(f.rationale))}</td></tr>`).join("")}</tbody></table></div></div>` : ""}
         <div class="grid cols-2"><div><h3 style="font-size:16px;margin:0 0 10px">How it happened</h3><ol class="chain">${(report.causal_chain || []).map((e) => `<li>${esc(tidy(e.summary))}</li>`).join("")}</ol></div>
-        <div class="stack">${(report.alternative_hypotheses || []).length ? `<div><h3 style="font-size:16px;margin:0 0 8px">Ruled less likely</h3><ul class="plain">${report.alternative_hypotheses.map((a) => `<li>${esc(tidy(a.summary))} <span class="muted">(${esc(titleCase(a.confidence?.level || "n/a"))})</span></li>`).join("")}</ul></div>` : ""}
-        ${report.uncertainty ? `<div class="alert warn">${ICON.warn}<div><b>What it could not check</b>${esc(tidy(report.uncertainty))}</div></div>` : ""}</div></div></div>`
-      : `<div class="alert info">${ICON.info}<div><b>No root cause report for this incident.</b>${esc(tidy(p.uncertainty || "The analysis did not produce a report."))}</div></div>`,
-    agents: walkthrough(incident, data),
-    timeline: (report?.timeline || p.timeline || []).length
+        <div class="stack">${alternatives.length ? `<div><h3 style="font-size:16px;margin:0 0 8px">Ruled less likely</h3><ul class="plain alt-hypotheses">${alternatives.map((a, index) => {
+          const key = `alt-${index}`;
+          const altDecision = isReviewDecision(review[key]) ? review[key] : null;
+          return `<li data-hypothesis="${key}"><div class="alt-hypothesis-row"><div class="alt-hypothesis-text"><span>${esc(tidy(a.summary))} <span class="muted">(${esc(titleCase(a.confidence?.level || "n/a"))})</span></span><span data-review-badge>${reviewBadgeHtml(altDecision)}</span></div><div class="review-actions" role="group" aria-label="Review alternative hypothesis ${index + 1}">${reviewButtonsHtml(key, altDecision, `alternative hypothesis ${index + 1}`)}</div></div></li>`;
+        }).join("")}</ul></div>` : ""}
+        ${report.uncertainty ? `<div class="alert warn">${ICON.warn}<div><b>What it could not check</b>${esc(tidy(report.uncertainty))}</div></div>` : ""}</div></div></div>`;
+  };
+
+  const tabs = [["cause", "Root cause and fixes"], ["agents", "How the agents worked"], ["timeline", "Timeline"], ["evidence", `Evidence (${data.events.length})`], ["findings", `Findings (${data.findings.length})`]];
+  const panels = {
+    cause: renderCausePanel,
+    agents: () => walkthrough(incident, data),
+    timeline: () => ((report?.timeline || p.timeline || []).length
       ? `<div class="table-wrap" style="border:1px solid var(--line);border-radius:8px"><table><thead><tr><th>Time (UTC)</th><th>What happened</th></tr></thead><tbody>${[...(report?.timeline || p.timeline)].sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp))).map((t) => `<tr><td class="mono nowrap">${when(t.timestamp, false)}</td><td>${esc(tidy(t.summary))}</td></tr>`).join("")}</tbody></table></div>`
-      : '<div class="empty"><b>No timeline saved</b></div>',
-    evidence: data.events.length ? `<p class="muted" style="margin-top:0">The exact log lines and metrics behind this incident. Click a row to see the raw record.</p><div class="table-wrap" style="border:1px solid var(--line);border-radius:8px"><table><thead><tr><th>Time (UTC)</th><th>Layer</th><th>Severity</th><th>Message</th></tr></thead><tbody>${data.events.map((e) => `<tr><td class="mono nowrap">${when(e.payload.timestamp, false)}</td><td class="nowrap">${esc(layerName(e.payload.layer))}</td><td class="nowrap">${esc(titleCase(e.payload.severity))}</td><td><details class="row-details"><summary>${esc(e.payload.message || e.payload.event_id)}</summary><pre class="json">${esc(JSON.stringify(e.payload, null, 2))}</pre></details></td></tr>`).join("")}</tbody></table></div>` : '<div class="empty"><b>No evidence saved</b></div>',
-    findings: data.findings.length ? `<div class="stack">${data.findings.map((f) => { const d = f.payload.finding || {}; return `<div class="container" style="margin:0"><div class="container-head"><div><h2 style="font-size:16px">${esc(f.payload.specialist)} · ${esc(layerName(f.payload.layer))}: ${esc(titleCase(d.error_type || "finding"))}</h2><p>Confidence ${esc(confidence(d.confidence))}</p></div>${status(f.payload.severity === "critical" || f.payload.severity === "error" ? "bad" : "warn", titleCase(f.payload.severity || ""))}</div><div class="container-body"><ul class="plain">${(d.observations || []).map((o) => `<li>${esc(tidy(o.statement))}</li>`).join("")}</ul>${(d.symptoms || []).length ? `<p class="muted" style="margin:8px 0 0">Symptoms: ${esc(d.symptoms.join(", "))}</p>` : ""}</div></div>`; }).join("")}</div>` : '<div class="empty"><b>No specialist findings saved</b></div>',
+      : '<div class="empty"><b>No timeline saved</b></div>'),
+    evidence: () => (data.events.length ? `<p class="muted" style="margin-top:0">The exact log lines and metrics behind this incident. Click a row to see the raw record.</p><div class="table-wrap" style="border:1px solid var(--line);border-radius:8px"><table><thead><tr><th>Time (UTC)</th><th>Layer</th><th>Severity</th><th>Message</th></tr></thead><tbody>${data.events.map((e) => `<tr><td class="mono nowrap">${when(e.payload.timestamp, false)}</td><td class="nowrap">${esc(layerName(e.payload.layer))}</td><td class="nowrap">${esc(titleCase(e.payload.severity))}</td><td><details class="row-details"><summary>${esc(e.payload.message || e.payload.event_id)}</summary><pre class="json">${esc(JSON.stringify(e.payload, null, 2))}</pre></details></td></tr>`).join("")}</tbody></table></div>` : '<div class="empty"><b>No evidence saved</b></div>'),
+    findings: () => (data.findings.length ? `<div class="stack">${data.findings.map((f) => { const d = f.payload.finding || {}; return `<div class="container" style="margin:0"><div class="container-head"><div><h2 style="font-size:16px">${esc(f.payload.specialist)} · ${esc(layerName(f.payload.layer))}: ${esc(titleCase(d.error_type || "finding"))}</h2><p>Confidence ${esc(confidence(d.confidence))}</p></div>${status(f.payload.severity === "critical" || f.payload.severity === "error" ? "bad" : "warn", titleCase(f.payload.severity || ""))}</div><div class="container-body"><ul class="plain">${(d.observations || []).map((o) => `<li>${esc(tidy(o.statement))}</li>`).join("")}</ul>${(d.symptoms || []).length ? `<p class="muted" style="margin:8px 0 0">Symptoms: ${esc(d.symptoms.join(", "))}</p>` : ""}</div></div>`; }).join("")}</div>` : '<div class="empty"><b>No specialist findings saved</b></div>'),
   };
   app.innerHTML = pageHead([["CloudRCA", "#/"], ["Incidents", "#/incidents"], [title]], title, esc(summaryOf(p)), download) +
     container("Details", `<div class="kv">${kv}</div>`) + incidentMap(p, report) +
-    `<section class="container"><div class="tabs" role="tablist">${tabs.map(([key, label], i) => `<button role="tab" data-tab="${key}" aria-selected="${i === 0}">${esc(label)}</button>`).join("")}</div><div class="tab-panel" id="panel">${panels.cause}</div></section>`;
+    `<section class="container"><div class="tabs" role="tablist">${tabs.map(([key, label], i) => `<button role="tab" data-tab="${key}" aria-selected="${i === 0}">${esc(label)}</button>`).join("")}</div><div class="tab-panel" id="panel">${panels.cause()}</div></section>`;
+  const panel = document.getElementById("panel");
+  panel.addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-review-key]");
+    if (!button || !report || button.disabled) return;
+    const { reviewKey, reviewDecision, reviewAction } = button.dataset;
+    if (!(reviewKey === "root" || /^alt-\d+$/.test(reviewKey))) return;
+    let nextDecision = null;
+    if (reviewAction === "clear") {
+      delete review[reviewKey];
+    } else if (isReviewDecision(reviewDecision)) {
+      review[reviewKey] = reviewDecision;
+      nextDecision = reviewDecision;
+    } else {
+      return;
+    }
+    saveReview(reviewId, review);
+    const item = panel.querySelector(`[data-hypothesis="${reviewKey}"]`);
+    if (item) {
+      const badgeSlot = item.querySelector("[data-review-badge]");
+      if (badgeSlot) badgeSlot.innerHTML = reviewBadgeHtml(nextDecision);
+      item.querySelectorAll("button[data-review-decision]").forEach((btn) => {
+        btn.setAttribute("aria-pressed", String(btn.dataset.reviewDecision === nextDecision));
+      });
+      const clearBtn = item.querySelector('button[data-review-action="clear"]');
+      if (clearBtn) {
+        const wasFocused = typeof document !== "undefined" && document.activeElement === clearBtn;
+        clearBtn.disabled = !nextDecision;
+        if (!nextDecision && wasFocused) {
+          item.querySelector('button[data-review-decision="accepted"]')?.focus();
+        }
+      }
+    }
+    const summaryEl = document.getElementById("review-summary");
+    if (summaryEl) summaryEl.textContent = reviewSummaryText(review, alternatives.length);
+  });
   app.querySelectorAll("[data-tab]").forEach((button) => button.addEventListener("click", () => {
     app.querySelectorAll("[data-tab]").forEach((b) => b.setAttribute("aria-selected", String(b === button)));
-    document.getElementById("panel").innerHTML = panels[button.dataset.tab];
+    panel.innerHTML = panels[button.dataset.tab]();
   }));
   app.querySelectorAll("[data-download]").forEach((button) => button.addEventListener("click", () => {
     const json = button.dataset.download === "json";
