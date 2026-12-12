@@ -241,6 +241,7 @@ async function renderIncident(id) {
   const components = [...new Set((p.affected_components || []).map((c) => c.component_id))];
   const title = report && components.length ? `Incident on ${components.slice(0, 3).join(", ")}` : summaryOf(p);
   const download = report ? `<button class="btn" data-download="json">Download JSON</button>${report.markdown ? '<button class="btn" data-download="md">Download Markdown</button>' : ""}` : "";
+  const replay = p.dataset_id ? '<button class="btn" id="replay">Replay analysis</button>' : "";
   const win = p.time_window || {};
   const kv = [
     ["Analysis", outcomeStatus(p.analysis_outcome)], ["Severity", esc(titleCase(p.severity || "unknown"))],
@@ -266,7 +267,7 @@ async function renderIncident(id) {
     evidence: data.events.length ? `<p class="muted" style="margin-top:0">The exact log lines and metrics behind this incident. Click a row to see the raw record.</p><div class="table-wrap" style="border:1px solid var(--line);border-radius:8px"><table><thead><tr><th>Time (UTC)</th><th>Layer</th><th>Severity</th><th>Message</th></tr></thead><tbody>${data.events.map((e) => `<tr><td class="mono nowrap">${when(e.payload.timestamp, false)}</td><td class="nowrap">${esc(layerName(e.payload.layer))}</td><td class="nowrap">${esc(titleCase(e.payload.severity))}</td><td><details class="row-details"><summary>${esc(e.payload.message || e.payload.event_id)}</summary><pre class="json">${esc(JSON.stringify(e.payload, null, 2))}</pre></details></td></tr>`).join("")}</tbody></table></div>` : '<div class="empty"><b>No evidence saved</b></div>',
     findings: data.findings.length ? `<div class="stack">${data.findings.map((f) => { const d = f.payload.finding || {}; return `<div class="container" style="margin:0"><div class="container-head"><div><h2 style="font-size:16px">${esc(f.payload.specialist)} · ${esc(layerName(f.payload.layer))}: ${esc(titleCase(d.error_type || "finding"))}</h2><p>Confidence ${esc(confidence(d.confidence))}</p></div>${status(f.payload.severity === "critical" || f.payload.severity === "error" ? "bad" : "warn", titleCase(f.payload.severity || ""))}</div><div class="container-body"><ul class="plain">${(d.observations || []).map((o) => `<li>${esc(tidy(o.statement))}</li>`).join("")}</ul>${(d.symptoms || []).length ? `<p class="muted" style="margin:8px 0 0">Symptoms: ${esc(d.symptoms.join(", "))}</p>` : ""}</div></div>`; }).join("")}</div>` : '<div class="empty"><b>No specialist findings saved</b></div>',
   };
-  app.innerHTML = pageHead([["CloudRCA", "#/"], ["Incidents", "#/incidents"], [title]], title, esc(summaryOf(p)), download) +
+  app.innerHTML = pageHead([["CloudRCA", "#/"], ["Incidents", "#/incidents"], [title]], title, esc(summaryOf(p)), `${download}${replay}`) +
     container("Details", `<div class="kv">${kv}</div>`) + incidentMap(p, report) +
     `<section class="container"><div class="tabs" role="tablist">${tabs.map(([key, label], i) => `<button role="tab" data-tab="${key}" aria-selected="${i === 0}">${esc(label)}</button>`).join("")}</div><div class="tab-panel" id="panel">${panels.cause}</div></section>`;
   app.querySelectorAll("[data-tab]").forEach((button) => button.addEventListener("click", () => {
@@ -280,6 +281,15 @@ async function renderIncident(id) {
     link.click();
     URL.revokeObjectURL(link.href);
   }));
+  document.getElementById("replay")?.addEventListener("click", async () => {
+    try {
+      const datasetId = p.dataset_id;
+      const job = await api(`/datasets/${encodeURIComponent(datasetId)}/analysis`, { method: "POST" });
+      state.analysis = { dataset: { dataset_id: datasetId, filename: "Replay of " + title, validation: {} }, job, started: Date.now() };
+      location.hash = "#/analyze";
+      poll();
+    } catch (error) { app.insertAdjacentHTML("beforeend", failure(error)); }
+  });
 }
 
 // ---------- analyze ----------
