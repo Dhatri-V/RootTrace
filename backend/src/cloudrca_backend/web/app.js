@@ -52,6 +52,121 @@ function outcomeStatus(outcome) {
 const confidence = (value) => (value && typeof value === "object" ? `${titleCase(value.level || "n/a")} (${value.score ?? "n/a"})` : "—");
 const summaryOf = (payload) => tidy(payload.summary || payload.probable_root_cause || payload.incident_id || "Incident");
 
+const SPECIALIST_LAYERS = new Set(["database", "vm_guest_os", "host_hypervisor"]);
+const clamp01 = (value) => (Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0);
+
+function evaluateInvestigation(incident, data, report) {
+  const p = incident?.payload || {};
+  const fromEvents = (data?.events || []).map((e) => e?.payload?.event_id).filter((id) => id != null && id !== "").map(String);
+  const eventIds = new Set(fromEvents.length ? fromEvents : (p.event_ids || []).filter((id) => id != null && id !== "").map(String));
+  const citedIds = new Set();
+  if (report) {
+    const collectRefs = (refs) => {
+      for (const ref of Array.isArray(refs) ? refs : []) {
+        const refId = ref?.reference_id != null ? String(ref.reference_id) : "";
+        if (refId && eventIds.has(refId)) citedIds.add(refId);
+      }
+    };
+    collectRefs(report.evidence);
+    for (const edge of Array.isArray(report.causal_chain) ? report.causal_chain : []) collectRefs(edge?.evidence);
+    for (const rem of Array.isArray(report.remediations) ? report.remediations : []) collectRefs(rem?.evidence);
+  }
+  const totalEvents = eventIds.size;
+  const citedEvents = citedIds.size;
+  const evidenceCoverage = totalEvents > 0 ? clamp01(citedEvents / totalEvents) : 0;
+
+  const rawLayers = Array.isArray(p.affected_layers) && p.affected_layers.length
+    ? p.affected_layers
+    : (data?.events || []).map((e) => e?.payload?.layer).filter(Boolean);
+  const affectedLayers = new Set(rawLayers.map(String));
+  const specialistLayers = [...affectedLayers].filter((layer) => SPECIALIST_LAYERS.has(layer));
+  const executions = Array.isArray(p.specialist_workflow?.executions) ? p.specialist_workflow.executions : [];
+  const succeededLayers = new Set(
+    executions
+      .filter((exec) => exec && exec.status === "success" && SPECIALIST_LAYERS.has(String(exec.layer)))
+      .map((exec) => String(exec.layer)),
+  );
+  const coveredSpecialists = specialistLayers.filter((layer) => succeededLayers.has(layer)).length;
+  const hasAppOnlyLayers = specialistLayers.length === 0 && affectedLayers.has("application");
+  const agentsRun = specialistLayers.length > 0
+    ? clamp01(coveredSpecialists / specialistLayers.length)
+    : (report && hasAppOnlyLayers ? 1 : 0);
+
+  const altCount = report && Array.isArray(report.alternative_hypotheses) ? report.alternative_hypotheses.length : 0;
+  const isCrossLayer = affectedLayers.size > 1;
+  const alternatives = !report ? 0 : isCrossLayer ? clamp01(altCount / 2) : (altCount >= 1 ? 1 : 0);
+
+  const hasUncertainty = Boolean(report && typeof report.uncertainty === "string" && report.uncertainty.trim());
+  const uncertainty = hasUncertainty ? 1 : 0;
+
+  // Equal weights (25 pts each) across four normalized [0, 1] investigation-rigor metrics -> 0..100 overall score.
+  const score = report ? Math.round(25 * (evidenceCoverage + agentsRun + alternatives + uncertainty)) : null;
+
+  const metrics = [
+    {
+      label: "Evidence coverage",
+      value: evidenceCoverage,
+      detail: `${citedEvents} / ${totalEvents} events (${Math.round(evidenceCoverage * 100)}%)`,
+    },
+    {
+      label: "Agents run",
+      value: agentsRun,
+      detail: specialistLayers.length > 0
+        ? `${coveredSpecialists} / ${specialistLayers.length} specialist layers (${Math.round(agentsRun * 100)}%)`
+        : hasAppOnlyLayers
+          ? `0 / 0 specialist layers (${Math.round(agentsRun * 100)}%, application evidence-only)`
+          : "0 / 0 specialist layers (0%)",
+    },
+    {
+      label: "Alternatives considered",
+      value: alternatives,
+      detail: `${altCount} alternative${altCount === 1 ? "" : "s"} (${Math.round(alternatives * 100)}%)`,
+    },
+    {
+      label: "Uncertainty stated",
+      value: uncertainty,
+      detail: `${hasUncertainty ? "Stated" : "Not stated"} (${Math.round(uncertainty * 100)}%)`,
+    },
+  ];
+  if (score !== null) {
+    // Allocate integer points via largest remainder so displayed row points always sum to the overall score.
+    const raw = metrics.map((m) => 25 * m.value);
+    const floors = raw.map(Math.floor);
+    const remainder = score - floors.reduce((sum, n) => sum + n, 0);
+    raw.map((val, index) => [val - floors[index], index])
+      .sort((a, b) => b[0] - a[0] || a[1] - b[1])
+      .slice(0, remainder)
+      .forEach(([, index]) => { floors[index] += 1; });
+    metrics.forEach((m, index) => { m.points = floors[index]; });
+  }
+
+  return {
+    score,
+    hasReport: Boolean(report),
+    metrics,
+  };
+}
+
+function investigationEvaluation(incident, data, report) {
+  const result = evaluateInvestigation(incident, data, report);
+  const badgeClass = result.score === null ? "" : result.score >= 75 ? " green" : result.score >= 50 ? " amber" : " red";
+  const badgeText = result.score === null ? "Not scored (no RCA report)" : `Score: ${result.score} / 100`;
+  const rows = result.metrics.map((m) => `<tr>
+      <td>${esc(m.label)}</td>
+      <td>${esc(m.detail)}</td>
+      <td class="nowrap mono">${result.hasReport ? `${m.points} / 25` : "—"}</td>
+    </tr>`).join("");
+  return container(
+    "Investigation Quality Evaluation",
+    `<div class="table-wrap"><table><thead><tr><th>Metric</th><th>Measurement</th><th>Points</th></tr></thead><tbody>${rows}</tbody></table></div>`,
+    {
+      description: "Evidence coverage, specialist layer coverage, alternative hypotheses, and stated uncertainty.",
+      actions: `<span class="badge${badgeClass}">${esc(badgeText)}</span>`,
+      flush: true,
+    },
+  );
+}
+
 async function api(path, options) {
   const response = await fetch(`${API}${path}`, options);
   if (!response.ok) {
@@ -267,7 +382,7 @@ async function renderIncident(id) {
     findings: data.findings.length ? `<div class="stack">${data.findings.map((f) => { const d = f.payload.finding || {}; return `<div class="container" style="margin:0"><div class="container-head"><div><h2 style="font-size:16px">${esc(f.payload.specialist)} · ${esc(layerName(f.payload.layer))}: ${esc(titleCase(d.error_type || "finding"))}</h2><p>Confidence ${esc(confidence(d.confidence))}</p></div>${status(f.payload.severity === "critical" || f.payload.severity === "error" ? "bad" : "warn", titleCase(f.payload.severity || ""))}</div><div class="container-body"><ul class="plain">${(d.observations || []).map((o) => `<li>${esc(tidy(o.statement))}</li>`).join("")}</ul>${(d.symptoms || []).length ? `<p class="muted" style="margin:8px 0 0">Symptoms: ${esc(d.symptoms.join(", "))}</p>` : ""}</div></div>`; }).join("")}</div>` : '<div class="empty"><b>No specialist findings saved</b></div>',
   };
   app.innerHTML = pageHead([["CloudRCA", "#/"], ["Incidents", "#/incidents"], [title]], title, esc(summaryOf(p)), download) +
-    container("Details", `<div class="kv">${kv}</div>`) + incidentMap(p, report) +
+    container("Details", `<div class="kv">${kv}</div>`) + investigationEvaluation(incident, data, report) + incidentMap(p, report) +
     `<section class="container"><div class="tabs" role="tablist">${tabs.map(([key, label], i) => `<button role="tab" data-tab="${key}" aria-selected="${i === 0}">${esc(label)}</button>`).join("")}</div><div class="tab-panel" id="panel">${panels.cause}</div></section>`;
   app.querySelectorAll("[data-tab]").forEach((button) => button.addEventListener("click", () => {
     app.querySelectorAll("[data-tab]").forEach((b) => b.setAttribute("aria-selected", String(b === button)));
