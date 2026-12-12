@@ -382,7 +382,7 @@ def configured_jcode() -> bool:
 
 
 def configured_provider() -> bool:
-    return bool(os.getenv(os.getenv("CLOUDRCA_GLM_API_KEY_ENV", "ZHIPU_API_KEY")))
+    return bool(os.getenv(os.getenv("CLOUDRCA_GLM_API_KEY_ENV", "GEMINI_API_KEY")))
 
 
 def dataset_key(dataset_id: str) -> str:

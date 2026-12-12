@@ -22,10 +22,10 @@ def test_provider_profiles_use_the_cloudrca_namespace() -> None:
     assert settings["CLOUDRCA_GLM_PROVIDER_PROFILE"] != settings["CLOUDRCA_QWEN_PROVIDER_PROFILE"]
 
 
-def test_default_openrouter_main_rca_model_is_free() -> None:
-    # The default must never point at a paid OpenRouter model; ":free" variants cost $0.
+def test_default_main_rca_uses_gemini_and_only_names_its_credential() -> None:
     settings = example_settings()
-    assert settings["CLOUDRCA_GLM_BASE_URL"] == "https://openrouter.ai/api/v1"
-    assert settings["CLOUDRCA_GLM_MODEL"].endswith(":free")
-    assert settings["CLOUDRCA_GLM_API_KEY_ENV"] == "OPENROUTER_API_KEY"
-    assert "OPENROUTER_API_KEY" not in settings, "keys belong in .env, never in .env.example"
+    assert settings["CLOUDRCA_GLM_BASE_URL"] == "https://generativelanguage.googleapis.com/v1beta/openai/"
+    assert settings["CLOUDRCA_GLM_MODEL"] == "gemini-3.8-flash"
+    assert settings["CLOUDRCA_GLM_API_KEY_ENV"] == "GEMINI_API_KEY"
+    assert "GEMINI_API_KEY" not in settings, "key values belong in .env, never in .env.example"
+    assert settings["CLOUDRCA_MAIN_RCA_MAX_RETRIES"] == "2"
