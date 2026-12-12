@@ -172,6 +172,40 @@ function walkthrough(incident, data) {
   return `<ol class="steps">${steps.map(([title, kind, lines], i) => `<li><span class="dot ${kind}">${i + 1}</span><div><h3>${esc(title)} ${status(kind === "done" ? "ok" : kind === "failed" ? "bad" : "idle", label[kind])}</h3><ul>${lines.map((l) => `<li>${esc(l)}</li>`).join("")}</ul></div></li>`).join("")}</ol>`;
 }
 
+const plural = (n, word) => `${n} ${n === 1 ? word : `${word}s`}`;
+function parseUtcMs(value) {
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === "string" && value.trim()) return Date.parse(value);
+  return Number.NaN;
+}
+function incidentImpact(p, events, win) {
+  let criticalCount = 0;
+  let errorCount = 0;
+  for (const e of Array.isArray(events) ? events : []) {
+    const sev = String(e?.payload?.severity ?? "").trim().toLowerCase();
+    if (sev === "critical") criticalCount += 1;
+    else if (sev === "error") errorCount += 1;
+  }
+  const errors = criticalCount + errorCount;
+  const startMs = parseUtcMs(win?.start);
+  const endMs = parseUtcMs(win?.end);
+  const rawMinutes = Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs
+    ? Math.round((endMs - startMs) / 60000)
+    : null;
+  const durationMinutes = rawMinutes !== null && Number.isFinite(rawMinutes) ? rawMinutes : null;
+  const layersAffected = Array.isArray(p?.affected_layers) ? p.affected_layers.length : 0;
+  const level = criticalCount > 0 || layersAffected >= 3 ? "HIGH" : errorCount > 0 ? "MEDIUM" : "LOW";
+  const badgeClass = level === "HIGH" ? "badge red" : level === "MEDIUM" ? "badge amber" : "badge";
+  const durationText = durationMinutes !== null ? `over ${plural(durationMinutes, "minute")}` : "over an unknown duration";
+  return {
+    level,
+    badgeClass,
+    errors,
+    durationMinutes,
+    layersAffected,
+    sentence: `${plural(errors, "error")} ${durationText} across ${plural(layersAffected, "layer")}.`,
+  };
+}
 // ---------- pages ----------
 function incidentTable(items, { limit } = {}) {
   if (!items.length) return `<div class="empty"><b>No incidents yet</b>Run an analysis to see incidents here. <a href="#/analyze">Run analysis</a></div>`;
@@ -242,12 +276,19 @@ async function renderIncident(id) {
   const title = report && components.length ? `Incident on ${components.slice(0, 3).join(", ")}` : summaryOf(p);
   const download = report ? `<button class="btn" data-download="json">Download JSON</button>${report.markdown ? '<button class="btn" data-download="md">Download Markdown</button>' : ""}` : "";
   const win = p.time_window || {};
+  const impact = incidentImpact(p, data.events, win);
   const kv = [
     ["Analysis", outcomeStatus(p.analysis_outcome)], ["Severity", esc(titleCase(p.severity || "unknown"))],
     ["Started (UTC)", `<span class="mono">${when(win.start || p.timestamp)}</span>`], ["Ended (UTC)", `<span class="mono">${when(win.end)}</span>`],
     ["Root cause layer", report ? `<span class="badge red">${esc(layerName(report.root_cause_layer))}</span>` : "—"],
     ["Root cause component", report ? `<span class="mono">${esc(report.root_cause_component?.component_id || "—")}</span>` : "—"],
     ["Confidence", esc(report ? confidence(report.confidence) : "—")], ["Model", esc(report?.runtime?.model || "—")],
+  ].map(([k, v]) => `<div><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
+  const impactKv = [
+    ["Impact level", `<span class="${impact.badgeClass}">${esc(impact.level)}</span>`],
+    ["Errors", `<span class="mono">${impact.errors}</span>`],
+    ["Duration", impact.durationMinutes === null ? "—" : `<span class="mono">${esc(plural(impact.durationMinutes, "minute"))}</span>`],
+    ["Layers affected", `<span class="mono">${impact.layersAffected}</span>`],
   ].map(([k, v]) => `<div><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
 
   const tabs = [["cause", "Root cause and fixes"], ["agents", "How the agents worked"], ["timeline", "Timeline"], ["evidence", `Evidence (${data.events.length})`], ["findings", `Findings (${data.findings.length})`]];
@@ -267,7 +308,9 @@ async function renderIncident(id) {
     findings: data.findings.length ? `<div class="stack">${data.findings.map((f) => { const d = f.payload.finding || {}; return `<div class="container" style="margin:0"><div class="container-head"><div><h2 style="font-size:16px">${esc(f.payload.specialist)} · ${esc(layerName(f.payload.layer))}: ${esc(titleCase(d.error_type || "finding"))}</h2><p>Confidence ${esc(confidence(d.confidence))}</p></div>${status(f.payload.severity === "critical" || f.payload.severity === "error" ? "bad" : "warn", titleCase(f.payload.severity || ""))}</div><div class="container-body"><ul class="plain">${(d.observations || []).map((o) => `<li>${esc(tidy(o.statement))}</li>`).join("")}</ul>${(d.symptoms || []).length ? `<p class="muted" style="margin:8px 0 0">Symptoms: ${esc(d.symptoms.join(", "))}</p>` : ""}</div></div>`; }).join("")}</div>` : '<div class="empty"><b>No specialist findings saved</b></div>',
   };
   app.innerHTML = pageHead([["CloudRCA", "#/"], ["Incidents", "#/incidents"], [title]], title, esc(summaryOf(p)), download) +
-    container("Details", `<div class="kv">${kv}</div>`) + incidentMap(p, report) +
+    container("Details", `<div class="kv">${kv}</div>`) +
+    container("Severity & Business Impact", `<div class="kv">${impactKv}</div>`, { description: esc(impact.sentence) }) +
+    incidentMap(p, report) +
     `<section class="container"><div class="tabs" role="tablist">${tabs.map(([key, label], i) => `<button role="tab" data-tab="${key}" aria-selected="${i === 0}">${esc(label)}</button>`).join("")}</div><div class="tab-panel" id="panel">${panels.cause}</div></section>`;
   app.querySelectorAll("[data-tab]").forEach((button) => button.addEventListener("click", () => {
     app.querySelectorAll("[data-tab]").forEach((b) => b.setAttribute("aria-selected", String(b === button)));
