@@ -1,0 +1,70 @@
+# Local microservices stack: the same three containers as on AWS, with Postgres and an SQS stand-in.
+# Run from the repository root:  docker compose -f deployment/compose.yaml up --build
+# Dashboard: http://localhost:8600   API: http://localhost:8100/docs
+# Needs a .env in the repository root (keys stay there; it is never copied into an image).
+
+x-app-env: &app-env
+  CLOUDRCA_DATABASE_URL: postgresql+psycopg://cloudrca:cloudrca-local@postgres:5432/cloudrca
+  CLOUDRCA_JOB_QUEUE_URL: http://elasticmq:9324/000000000000/cloudrca-jobs
+  AWS_ENDPOINT_URL_SQS: http://elasticmq:9324
+  AWS_REGION: ap-south-1
+  AWS_ACCESS_KEY_ID: local-only
+  AWS_SECRET_ACCESS_KEY: local-only
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: cloudrca
+      POSTGRES_PASSWORD: cloudrca-local
+      POSTGRES_DB: cloudrca
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cloudrca"]
+      interval: 3s
+      retries: 20
+
+  elasticmq:
+    image: softwaremill/elasticmq-native:1.6.11
+    volumes:
+      - ./local/elasticmq.conf:/opt/elasticmq.conf:ro
+
+  api:
+    build: { context: .., dockerfile: deployment/Dockerfile, target: api }
+    environment: *app-env
+    ports: ["8100:8000"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      elasticmq: { condition: service_started }
+
+  worker:
+    build:
+      context: ..
+      dockerfile: deployment/Dockerfile
+      target: worker
+    env_file: ../.env
+    stop_grace_period: 30s # longer than the 20 s queue long poll, so a stopping worker can hand its job back
+    environment:
+      <<: *app-env
+      CLOUDRCA_JCODE_BINARY: jcode
+      CLOUDRCA_PROFILE: demo
+      CLOUDRCA_DATA_DIR: /app/data
+      CLOUDRCA_KNOWLEDGE_DIR: /app/knowledge
+      CLOUDRCA_ROUTING_CONFIG: /app/config/routing/aiops2025.yaml
+      # Reach Ollama running on the Mac itself. JCode allows plain http only for localhost or a private IP,
+      # so use Docker Desktop's fixed host address rather than the host.docker.internal name.
+      CLOUDRCA_QWEN_BASE_URL: ${CLOUDRCA_QWEN_BASE_URL_DOCKER:-http://192.168.65.254:11434/v1}
+      # The runtime requires a key for any non-localhost provider; Ollama ignores it, so a placeholder is enough.
+      CLOUDRCA_QWEN_API_KEY_ENV: OLLAMA_API_KEY
+      OLLAMA_API_KEY: ollama-local-placeholder
+      # Free models often need a second repair round to cite only real evidence IDs.
+      CLOUDRCA_MAIN_RCA_MAX_REPAIR_ATTEMPTS: ${CLOUDRCA_MAIN_RCA_MAX_REPAIR_ATTEMPTS_DOCKER:-2}
+    depends_on:
+      postgres: { condition: service_healthy }
+      elasticmq: { condition: service_started }
+
+  dashboard:
+    build: { context: .., dockerfile: deployment/Dockerfile, target: dashboard }
+    environment:
+      CLOUDRCA_BACKEND_URL: http://api:8000
+    ports: ["8600:8501"]
+    depends_on: [api]
