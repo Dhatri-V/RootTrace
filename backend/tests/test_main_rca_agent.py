@@ -5,14 +5,18 @@ from __future__ import annotations
 import json
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Iterator
 
 import pytest
 from cloudrca_backend.contracts import ComponentRef, EvidenceReference, Layer, TimeWindow
 from cloudrca_backend.correlation import CorrelationGraph
 from cloudrca_backend.incident_grouping import CandidateIncident, GroupingRationale, GroupingReasonType
-from cloudrca_backend.main_rca_agent import MainRcaAgent, MainRcaError, MainRcaRequest
+from cloudrca_backend.main_rca_agent import MainRcaAgent, MainRcaError, MainRcaRequest, load_main_rca_runtime_config
+from cloudrca_backend.settings import Profile, Settings, SettingsError
 from cloudrca_backend.specialist_runtime import (
+    JCodeConfigurationError,
+    JCodeProviderError,
     JCodeResponse,
     JCodeSession,
     SpecialistFailureCode,
@@ -71,3 +75,54 @@ def test_timeout_is_typed() -> None:
     with pytest.raises(MainRcaError) as error:
         MainRcaAgent(config(), Transport([JCodeTimeoutError("late")])).analyze(request())
     assert error.value.code is SpecialistFailureCode.TIMEOUT
+
+
+def test_invalid_provider_credential_is_a_clear_configuration_failure() -> None:
+    with pytest.raises(MainRcaError, match="Provider authentication failed; check GEMINI_API_KEY") as error:
+        MainRcaAgent(
+            config(),
+            Transport([JCodeConfigurationError("Provider authentication failed; check GEMINI_API_KEY")]),
+        ).analyze(request())
+    assert error.value.code is SpecialistFailureCode.CONFIGURATION
+
+
+def test_gemini_runtime_requires_the_named_key_and_uses_configured_model() -> None:
+    settings = Settings(Profile.TEST, Path("data"), Path("knowledge"), "jcode")
+    values = {
+        "CLOUDRCA_GLM_PROVIDER_PROFILE": "cloudrca-gemini",
+        "CLOUDRCA_GLM_BASE_URL": "https://generativelanguage.googleapis.com/v1beta/openai/",
+        "CLOUDRCA_GLM_MODEL": "gemini-3.8-flash",
+        "CLOUDRCA_GLM_API_KEY_ENV": "GEMINI_API_KEY",
+    }
+    with pytest.raises(SettingsError, match="GEMINI_API_KEY"):
+        load_main_rca_runtime_config(settings, values)
+
+    runtime = load_main_rca_runtime_config(settings, {**values, "GEMINI_API_KEY": "test-key"})
+    assert runtime.provider_base_url == values["CLOUDRCA_GLM_BASE_URL"]
+    assert runtime.model == "gemini-3.8-flash"
+    assert runtime.api_key_env == "GEMINI_API_KEY"
+    assert "test-key" not in runtime.model_dump_json()
+
+
+def test_transient_provider_error_retries_with_bounded_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    import cloudrca_backend.specialist_runtime as runtime_module
+
+    delays: list[float] = []
+    monkeypatch.setattr(runtime_module.time, "sleep", delays.append)
+    runtime_config = config().model_copy(update={"max_retries": 2, "retry_backoff_seconds": 0.5})
+    result = MainRcaAgent(runtime_config, Transport([JCodeProviderError("HTTP 429 rate limited"), report()])).analyze(request())
+    assert result.report.runtime.model == "glm-5.3"
+    assert delays == [0.5]
+
+
+def test_repeated_temporary_provider_errors_end_in_typed_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    import cloudrca_backend.specialist_runtime as runtime_module
+
+    delays: list[float] = []
+    monkeypatch.setattr(runtime_module.time, "sleep", delays.append)
+    runtime_config = config().model_copy(update={"max_retries": 2, "retry_backoff_seconds": 1})
+    transport = Transport([JCodeProviderError("HTTP 503 unavailable")] * 3)
+    with pytest.raises(MainRcaError) as error:
+        MainRcaAgent(runtime_config, transport).analyze(request())
+    assert error.value.code is SpecialistFailureCode.PROVIDER
+    assert delays == [1, 2]

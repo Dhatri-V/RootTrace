@@ -28,5 +28,8 @@ data/extracted/**
 !data/raw/.gitkeep
 !data/extracted/.gitkeep
 
+# Local SQLite databases are generated and stay untracked.
+/data/*.sqlite3
+
 # Real incident collections (application logs and metrics) stay local.
 collections/

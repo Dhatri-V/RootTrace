@@ -56,7 +56,7 @@ Built by team **RootTrace** for **CODERED'26** (BMS Institute of Technology and 
 
    Open `http://127.0.0.1:8000/ui/` (or `http://localhost:8000/ui/`).
 
-   > **API/console vs. full AI-powered RCA:** Starting `cloudrca-api` and browsing the web console works without AI provider credentials. However, executing **full AI-powered RCA** (including on the bundled sample incident) requires **JCode**, a configured **Qwen specialist endpoint**, and a configured **OpenAI-compatible main-RCA endpoint** (`CLOUDRCA_GLM_*`, defaulting to OpenRouter in `.env.example`) with valid credentials in the process environment. Without them, analysis jobs finish as `failed` with an error naming the missing setting.
+   > **API/console vs. full AI-powered RCA:** Starting `cloudrca-api` and browsing the web console works without AI provider credentials. However, executing **full AI-powered RCA** (including on the bundled sample incident) requires **JCode**, a configured **Qwen specialist endpoint**, and a configured **OpenAI-compatible main-RCA endpoint** (Google Gemini through `CLOUDRCA_GLM_*` and `GEMINI_API_KEY`) with valid credentials in the process environment. Without them, analysis jobs finish as `failed` with an error naming the missing setting.
 
 ## What it does
 
@@ -78,7 +78,7 @@ Specialist observations, hypotheses, components, time ranges, and evidence are v
 - **Layer routing and incident grouping:** Routes events across `application`, `database`, `vm_guest_os`, and `host_hypervisor` layers (`config/routing/aiops2025.yaml`), detects anomaly signals, and groups related events into candidate incidents.
 - **Layer-isolated specialist agents (`A1`, `A2`, `A3`):** Runs Database (`A1`), VM (`A2`), and Hypervisor (`A3`) specialists over JCode using a Qwen-compatible endpoint, each restricted to its own layer's evidence.
 - **Cross-layer correlation:** Links events across layers by time order, topology, and shared components into a correlation graph.
-- **Evidence-grounded main RCA and reporting:** Synthesizes probable root cause, causal chain, alternative hypotheses, uncertainty, and remediations via JCode and the configured GLM/OpenAI-compatible main-RCA endpoint, validating schema compliance, acyclic causal chains, and that all cited evidence IDs exist in the supplied incident context and source events.
+- **Evidence-grounded main RCA and reporting:** Synthesizes probable root cause, causal chain, alternative hypotheses, uncertainty, and remediations via JCode and Google Gemini (OpenAI-compatible main-RCA endpoint), validating schema compliance, acyclic causal chains, and that all cited evidence IDs exist in the supplied incident context and source events.
 - **Durable FastAPI backend and built-in web console:** Persists jobs, uploads, events, findings, incidents, graphs, and reports in SQLite (`CLOUDRCA_API_DATABASE`, default `data/cloudrca.sqlite3`), exposes `/healthz`, `/readyz`, and `/api/v1/*` endpoints, and serves a light/dark web console at `/ui/` with an incident map, agent walkthrough, evidence viewer, and JSON/Markdown report downloads (alongside an optional Streamlit dashboard).
 - **Offline validation and evaluation tooling:** Includes deterministic pytest/Ruff/mypy checks, dataset profiling (`cloudrca-profile`), knowledge corpus CLI (`cloudrca-knowledge-refresh`), and an evaluation coverage scorecard (`scripts/run_evaluation.py`).
 
@@ -103,7 +103,7 @@ Specialist observations, hypotheses, components, time ranges, and evidence are v
 - Python 3.12
 - FastAPI and Pydantic v2 for the local backend API and contracts
 - SQLite for the local persistence implementation, with the selected retrieval/storage interfaces
-- JCode CLI with a Qwen-compatible specialist runtime (`A1`/`A2`/`A3`) and a GLM/OpenAI-compatible main-RCA integration
+- JCode CLI with a Qwen-compatible specialist runtime (`A1`/`A2`/`A3`) and a Google Gemini main-RCA agent
 - Python RAG/retrieval, orchestration, incident grouping, and cross-layer correlation components
 - Built-in HTML/CSS/JS web console (`/ui/`), plus Streamlit and Plotly for the optional local dashboard
 - pytest, Ruff, and mypy for validation
@@ -129,7 +129,7 @@ To start the API and view the web console, no AI credentials are needed. To exec
 1. **Core paths and profile:** `CLOUDRCA_PROFILE` (`development`, `test`, or `demo`), `CLOUDRCA_DATA_DIR`, and `CLOUDRCA_KNOWLEDGE_DIR`.
 2. **JCode CLI:** `CLOUDRCA_JCODE_BINARY` (default `jcode`), installed and reachable on `PATH` (or set to its executable path).
 3. **Qwen specialist endpoint:** `CLOUDRCA_QWEN_PROVIDER_PROFILE`, `CLOUDRCA_QWEN_BASE_URL` (for example `http://localhost:11434/v1` for local Ollama), and `CLOUDRCA_QWEN_MODEL` (plus `CLOUDRCA_QWEN_API_KEY_ENV` and its key if using a remote endpoint).
-4. **Main-RCA endpoint and credentials (`CLOUDRCA_GLM_*`):** `CLOUDRCA_GLM_PROVIDER_PROFILE`, `CLOUDRCA_GLM_BASE_URL`, `CLOUDRCA_GLM_MODEL`, `CLOUDRCA_GLM_API_KEY_ENV`, and the referenced API key variable (`.env.example` notes that `CLOUDRCA_GLM_*` names are historical and any OpenAI-compatible provider works; it defaults to a free OpenRouter model with `OPENROUTER_API_KEY`, with Z.AI `glm-5.3` and `ZHIPU_API_KEY` as a commented alternative).
+4. **Main-RCA endpoint and credentials (`CLOUDRCA_GLM_*`):** `CLOUDRCA_GLM_PROVIDER_PROFILE`, `CLOUDRCA_GLM_BASE_URL`, `CLOUDRCA_GLM_MODEL`, `CLOUDRCA_GLM_API_KEY_ENV`, and the referenced API key variable (`GEMINI_API_KEY` by default; `.env.example` sets Google Gemini 3.8 Flash. The `CLOUDRCA_GLM_*` names are historical and any OpenAI-compatible provider works).
 
 See [.env.example](.env.example) for all available setting names and [docs/development.md](docs/development.md) for the concise developer setup.
 
@@ -147,7 +147,7 @@ In Terminal 1 from the repository root, load `.env` using the shell command in `
 .venv/bin/cloudrca-api
 ```
 
-If the JCode binary, Qwen specialist settings, or main-RCA (`CLOUDRCA_GLM_*`) settings/credentials are missing, the API still starts and serves the console, but submitted analysis jobs finish as `failed` with an error naming the missing setting (normalized events and candidate incidents from earlier stages may still be stored for inspection).
+Analysis calls the A1/A2/A3 Qwen specialists and the main-RCA agent through JCode. Main RCA uses Google's Gemini 3.8 Flash via `https://generativelanguage.googleapis.com/v1beta/openai/`; set `GEMINI_API_KEY` in your gitignored `.env` and keep `CLOUDRCA_GLM_API_KEY_ENV=GEMINI_API_KEY`. The Qwen specialists remain configured separately with `CLOUDRCA_QWEN_*`. Provider timeouts and temporary errors, including HTTP 429 and 5xx responses, are retried up to the configured retry limit with bounded exponential backoff. Missing credentials and provider authentication failures finish as `failed` with a clear configuration error; normalized events and candidate incidents are still stored for inspection.
 
 Open the built-in browser console at `http://127.0.0.1:8000/ui/` (light and dark themes). It provides a **Dashboard** with an incident map, an **Incidents** list, each incident's root cause, fixes, agent walkthrough, timeline, and evidence, and a **Run analysis** page with log upload and a bundled sample incident.
 
@@ -168,7 +168,7 @@ Open the local URL printed by Streamlit (normally `http://localhost:8501`). The 
 ### Short walkthrough
 
 1. Open **Run analysis** in the web console navigation.
-2. Either drop or choose a JSON/JSONL file under **Upload your logs**, or click **Use the sample** under **Try the sample incident** to load the bundled `redis_vm_cpu_incident.jsonl` fixture. (The bundled sample does not produce a complete RCA report without the required JCode, Qwen specialist, and GLM main-RCA runtime configured.)
+2. Either drop or choose a JSON/JSONL file under **Upload your logs**, or click **Use the sample** under **Try the sample incident** to load the bundled `redis_vm_cpu_incident.jsonl` fixture. (The bundled sample does not produce a complete RCA report without the required JCode, Qwen specialist, and Gemini main-RCA runtime configured.)
 3. Click **Start analysis** and follow the progress stages (`Uploaded` → `Queued` → `Analyzing` → `Report ready`). If a job fails, use **Retry** or **Analyze another file**.
 4. When analysis finishes, click **View root cause** (or open **Incidents**) to inspect the **Incident map**, **Root cause and fixes**, **How the agents worked**, **Timeline**, **Evidence**, and **Findings** tabs. Use **Download JSON** or **Download Markdown** to export the report where available. Incidents where specialists found no anomaly are marked *Not enough evidence* (`insufficient_evidence`) and have no report.
 5. Treat observations as directly evidenced and hypotheses as explicitly labeled inferences.
@@ -218,8 +218,6 @@ The scorecard reports which pipeline stages have deterministic fixture coverage.
 - Evidence-backed output reduces unsupported claims, but reported hypotheses remain hypotheses rather than confirmed facts.
 
 ## Team
-
-> **Note:** Items referencing issue numbers (`#20`–`#28`) represent team feature work and branches outside the current `main` baseline (`879a471`), which uses the `CLOUDRCA_GLM_*` OpenAI-compatible main-RCA runtime documented above.
 
 ### 1. Dhatri V — Core Platform & Repository Owner
 - Built the multi-agent RCA pipeline, including data ingestion, normalization, layer routing, and incident grouping.

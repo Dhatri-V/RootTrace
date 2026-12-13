@@ -43,7 +43,12 @@ from .routing import (
     route_and_resolve,
 )
 from .settings import SettingsError, load_settings
-from .specialist_runtime import JCodeCliTransport, SpecialistRuntime, load_specialist_runtime_config
+from .specialist_runtime import (
+    JCodeCliTransport,
+    SpecialistFailureCode,
+    SpecialistRuntime,
+    load_specialist_runtime_config,
+)
 from .vm_agent import VMAgent
 
 SPECIALIST_LAYERS = frozenset({RoutingLayer.DATABASE, RoutingLayer.VM, RoutingLayer.HYPERVISOR})
@@ -325,8 +330,13 @@ class RcaPipeline:
             )
             report: dict[str, object] = {**result.report.model_dump(mode="json"), "markdown": render_markdown(context)}
         except MainRcaError as exc:
+            authentication_error = (
+                f" {exc}" if exc.code is SpecialistFailureCode.CONFIGURATION and str(exc).startswith("Provider authentication failed; check ")
+                else ""
+            )
             return IncidentAnalysis(
-                incident, events, IncidentOutcome.RCA_FAILED, f"Analysis incomplete: main RCA failed ({exc.code.value}).", workflow, graph,
+                incident, events, IncidentOutcome.RCA_FAILED,
+                f"Analysis incomplete: main RCA failed ({exc.code.value}).{authentication_error}", workflow, graph,
                 signals=signals,
             )
         except (ReportIntegrityError, ValidationError):
@@ -345,7 +355,11 @@ class RcaPipeline:
             return JobStatus.FAILED, configuration_error
         succeeded = sum(item.outcome in SUCCESSFUL_OUTCOMES for item in analyses)
         if succeeded == 0:
-            return JobStatus.FAILED, "no incident could be analyzed; see incident analysis outcomes"
+            authentication_error = next(
+                (item.explanation for item in analyses if "Provider authentication failed; check " in item.explanation),
+                None,
+            )
+            return JobStatus.FAILED, authentication_error or "no incident could be analyzed; see incident analysis outcomes"
         if succeeded < len(analyses):
             return JobStatus.PARTIAL, f"{len(analyses) - succeeded} of {len(analyses)} incidents were not fully analyzed"
         return JobStatus.COMPLETED, None
