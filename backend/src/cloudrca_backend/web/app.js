@@ -501,6 +501,7 @@ async function renderIncidents() {
   draw();
 }
 
+
 async function renderIncident(id) {
   app.innerHTML = pageHead([["CloudRCA", "#/"], ["Incidents", "#/incidents"], ["Incident"]], "Incident") + loading();
   const incident = await api(`/incidents/${encodeURIComponent(id)}`);
@@ -542,7 +543,7 @@ async function renderIncident(id) {
           <p>${esc(tidy(report.probable_root_cause))}</p>
           <div class="review-actions" role="group" aria-label="Review probable root cause">${reviewButtonsHtml("root", rootDecision, "probable root cause")}</div>
         </div>
-        ${(report.remediations || []).length ? `<div><h3 style="font-size:16px;margin:0 0 8px">Suggested fixes</h3><div class="table-wrap" style="border:1px solid var(--line);border-radius:8px"><table><thead><tr><th>Type</th><th>Action</th><th>Why</th></tr></thead><tbody>${report.remediations.map((f) => `<tr><td><span class="badge ${f.kind === "mitigate" ? "amber" : f.kind === "investigate" ? "" : "blue"}">${esc(titleCase(f.kind))}</span><div class="muted" style="font-size:12px;margin-top:4px">${esc(layerName(f.layer))}</div></td><td>${esc(tidy(f.action))}</td><td class="muted">${esc(tidy(f.rationale))}</td></tr>`).join("")}</tbody></table></div></div>` : ""}
+        ${renderFixes()}
         <div class="grid cols-2"><div><h3 style="font-size:16px;margin:0 0 10px">How it happened</h3><ol class="chain">${(report.causal_chain || []).map((e) => `<li>${esc(tidy(e.summary))}</li>`).join("")}</ol></div>
         <div class="stack">${alternatives.length ? `<div><h3 style="font-size:16px;margin:0 0 8px">Ruled less likely</h3><ul class="plain alt-hypotheses">${alternatives.map((a, index) => {
           const key = `alt-${index}`;
@@ -552,7 +553,92 @@ async function renderIncident(id) {
         ${report.uncertainty ? `<div class="alert warn">${ICON.warn}<div><b>What it could not check</b>${esc(tidy(report.uncertainty))}</div></div>` : ""}</div></div></div>`;
   };
 
+  // Load previously saved review decisions for this incident.
+  const storageKey = `roottrace-fixes-${id}`;
+  let decisions = {};
+
+  try {
+    const saved = localStorage.getItem(storageKey);
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        decisions = Object.fromEntries(
+          Object.entries(parsed).filter(([, value]) =>
+            ["approved", "rejected"].includes(value)
+          )
+        );
+      }
+    }
+  } catch {
+    // If storage is unavailable or invalid, all fixes remain Pending.
+  }
+
+  // Generate stable keys from fix contents; distinguish identical duplicates.
+  const remediations = report?.remediations || [];
+  const occurrences = new Map();
+  const fixes = remediations.map((fix) => {
+    const signature = JSON.stringify([
+      fix.kind ?? "",
+      fix.layer ?? "",
+      fix.action ?? "",
+      fix.rationale ?? "",
+    ]);
+    const occurrence = occurrences.get(signature) || 0;
+    occurrences.set(signature, occurrence + 1);
+    return {
+      fix,
+      key: `${encodeURIComponent(signature)}-${occurrence}`,
+    };
+  });
+
+  const renderFixes = () => {
+    if (!fixes.length) return "";
+
+    const approvedCount = fixes.filter(({ key }) => decisions[key] === "approved").length;
+
+    const rows = fixes.map(({ fix, key }) => {
+      const decision = decisions[key] || "pending";
+      const badge = decision === "approved"
+        ? '<span class="badge blue">Approved</span>'
+        : decision === "rejected"
+          ? '<span class="badge red">Rejected</span>'
+          : '<span class="badge">Pending</span>';
+
+      return `<tr>
+        <td>
+          <span class="badge ${fix.kind === "mitigate" ? "amber" : fix.kind === "investigate" ? "" : "blue"}">${esc(titleCase(fix.kind))}</span>
+          <div class="muted" style="font-size:12px;margin-top:4px">${esc(layerName(fix.layer))}</div>
+        </td>
+        <td>${esc(tidy(fix.action))}</td>
+        <td class="muted">${esc(tidy(fix.rationale))}</td>
+        <td>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+            ${badge}
+            <button type="button" class="btn" data-fix-key="${esc(key)}" data-fix-decision="approved" aria-pressed="${decision === "approved"}">Approve</button>
+            <button type="button" class="btn" data-fix-key="${esc(key)}" data-fix-decision="rejected" aria-pressed="${decision === "rejected"}">Reject</button>
+          </div>
+        </td>
+      </tr>`;
+    }).join("");
+
+    return `<div>
+      <h3 style="font-size:16px;margin:0 0 8px">Suggested fixes</h3>
+      <p class="muted" id="fix-review-summary" aria-live="polite" style="margin:0 0 10px">
+        ${approvedCount} of ${fixes.length} fixes approved
+      </p>
+      <div class="table-wrap" style="border:1px solid var(--line);border-radius:8px">
+        <table>
+          <thead>
+            <tr><th>Type</th><th>Action</th><th>Why</th><th>Review decision</th></tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    </div>`;
+  };
+
   const tabs = [["cause", "Root cause and fixes"], ["agents", "How the agents worked"], ["timeline", "Timeline"], ["evidence", `Evidence (${data.events.length})`], ["findings", `Findings (${data.findings.length})`]];
+
   const panels = {
     cause: renderCausePanel,
     agents: () => walkthrough(incident, data),
@@ -603,10 +689,25 @@ async function renderIncident(id) {
     const summaryEl = document.getElementById("review-summary");
     if (summaryEl) summaryEl.textContent = reviewSummaryText(review, alternatives.length);
   });
+  panel.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-fix-decision]");
+    if (!button || !panel.contains(button)) return;
+    const key = button.dataset.fixKey;
+    const decision = button.dataset.fixDecision;
+    if (!key || !["approved", "rejected"].includes(decision)) return;
+    decisions[key] = decision;
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(decisions));
+    } catch {
+      // Keep the current decision visible even if storage is unavailable.
+    }
+    panel.innerHTML = panels.cause();
+  });
   app.querySelectorAll("[data-tab]").forEach((button) => button.addEventListener("click", () => {
     app.querySelectorAll("[data-tab]").forEach((b) => b.setAttribute("aria-selected", String(b === button)));
     panel.innerHTML = panels[button.dataset.tab]();
   }));
+
   app.querySelectorAll("[data-download]").forEach((button) => button.addEventListener("click", () => {
     const json = button.dataset.download === "json";
     const blob = new Blob([json ? JSON.stringify(report, null, 2) : report.markdown], { type: json ? "application/json" : "text/markdown" });
@@ -624,6 +725,7 @@ async function renderIncident(id) {
     } catch (error) { app.insertAdjacentHTML("beforeend", failure(error)); }
   });
 }
+
 
 // ---------- analyze ----------
 function renderAnalyze() {
