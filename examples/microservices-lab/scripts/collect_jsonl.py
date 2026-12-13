@@ -99,6 +99,13 @@ def _reject_json_constant(value: str) -> NoReturn:
     raise ValueError(f"invalid JSON numeric constant {value}")
 
 
+def _parse_finite_float(value: str) -> float:
+    parsed = float(value)
+    if not math.isfinite(parsed):
+        raise ValueError(f"non-finite JSON number {value}")
+    return parsed
+
+
 def _optional_text(raw: dict[str, object], key: str) -> str | None:
     value = raw.get(key)
     if value is None:
@@ -143,7 +150,11 @@ def _optional_duration(raw: dict[str, object]) -> float | None:
 
 def _parse_log_entry(path: Path, line_number: int, text: str) -> LogEntry:
     try:
-        value = json.loads(text, parse_constant=_reject_json_constant)
+        value = json.loads(
+            text,
+            parse_constant=_reject_json_constant,
+            parse_float=_parse_finite_float,
+        )
     except (json.JSONDecodeError, ValueError) as error:
         raise ValueError(f"invalid JSON: {error}") from error
     if not isinstance(value, dict) or not all(isinstance(key, str) for key in value):
@@ -238,6 +249,7 @@ def _parse_log_entry(path: Path, line_number: int, text: str) -> LogEntry:
 def _read_logs(paths: Sequence[Path]) -> list[LogEntry]:
     entries: list[LogEntry] = []
     errors: list[str] = []
+    seen_paths: set[Path] = set()
     if not paths:
         raise CollectionInputError(["at least one --logs file is required"])
 
@@ -247,6 +259,9 @@ def _read_logs(paths: Sequence[Path]) -> list[LogEntry]:
         except OSError as error:
             errors.append(f"{supplied_path}: cannot resolve input file: {error}")
             continue
+        if path in seen_paths:
+            continue
+        seen_paths.add(path)
         if not path.is_file():
             errors.append(f"{path}: input path is not a regular file")
             continue
@@ -406,7 +421,13 @@ def validate_record(record: Record) -> None:
 
 
 def _stable_event_id(identity: Record) -> str:
-    encoded = json.dumps(identity, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    encoded = json.dumps(
+        identity,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+        allow_nan=False,
+    )
     return f"lab-{hashlib.sha256(encoded.encode('utf-8')).hexdigest()[:40]}"
 
 
@@ -870,7 +891,13 @@ def write_jsonl_atomic(output_path: Path, records: Sequence[Record], input_paths
         with os.fdopen(file_descriptor, "w", encoding="utf-8", newline="\n") as output_file:
             for record in records:
                 output_file.write(
-                    json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+                    json.dumps(
+                        record,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                        ensure_ascii=True,
+                        allow_nan=False,
+                    )
                 )
                 output_file.write("\n")
             output_file.flush()

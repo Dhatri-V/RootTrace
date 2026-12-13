@@ -52,6 +52,16 @@ def create_order(order: OrderRequest) -> OrderResponse:
             "inventory_service_unavailable",
             extra={"event_fields": {"sku": order.sku}},
         )
+        logger.error(
+            "inventory_reservation_outcome_unknown",
+            extra={
+                "event_fields": {
+                    "sku": order.sku,
+                    "requested_quantity": order.quantity,
+                    "reason": "inventory request failed before a response was received",
+                }
+            },
+        )
         raise HTTPException(status_code=503, detail="inventory service unavailable") from None
 
     if response.status_code == 404:
@@ -81,16 +91,51 @@ def create_order(order: OrderRequest) -> OrderResponse:
                 }
             },
         )
+        logger.error(
+            "inventory_reservation_outcome_unknown",
+            extra={
+                "event_fields": {
+                    "sku": order.sku,
+                    "requested_quantity": order.quantity,
+                    "upstream_status": response.status_code,
+                }
+            },
+        )
         raise HTTPException(status_code=503, detail="inventory service error")
 
     try:
-        InventoryResponse.model_validate(json.loads(response.content))
+        inventory = InventoryResponse.model_validate(json.loads(response.content))
     except (ValueError, TypeError):
         logger.exception(
-            "inventory_response_invalid",
-            extra={"event_fields": {"sku": order.sku}},
+            "inventory_reservation_outcome_unknown",
+            extra={
+                "event_fields": {
+                    "sku": order.sku,
+                    "requested_quantity": order.quantity,
+                    "reason": "inventory response was invalid",
+                }
+            },
         )
         raise HTTPException(status_code=502, detail="invalid inventory response") from None
+
+    if not inventory.available or inventory.sku != order.sku:
+        logger.error(
+            "inventory_reservation_response_inconsistent",
+            extra={
+                "event_fields": {
+                    "sku": order.sku,
+                    "inventory_sku": inventory.sku,
+                    "requested_quantity": order.quantity,
+                    "available": inventory.available,
+                    "available_quantity": inventory.available_quantity,
+                    "reservation_outcome": "unknown",
+                }
+            },
+        )
+        raise HTTPException(
+            status_code=502,
+            detail="inconsistent inventory reservation response",
+        )
 
     order_id = str(uuid4())
     try:
@@ -127,6 +172,7 @@ def create_order(order: OrderRequest) -> OrderResponse:
                         "sku": order.sku,
                         "order_id": order_id,
                         "quantity": order.quantity,
+                        "compensation_outcome": "unknown",
                     }
                 },
             )
@@ -140,6 +186,7 @@ def create_order(order: OrderRequest) -> OrderResponse:
                             "order_id": order_id,
                             "quantity": order.quantity,
                             "upstream_status": release.status_code,
+                            "compensation_outcome": "unknown",
                         }
                     },
                 )

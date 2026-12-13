@@ -45,9 +45,9 @@ def resolve_lab_database(value: str, *, must_exist: bool) -> Path:
     except OSError as error:
         raise ValueError(f"database path cannot be resolved: {candidate}") from error
 
-    lab_root = LAB_ROOT.resolve()
-    if path == lab_root or lab_root not in path.parents:
-        raise ValueError(f"database path must be inside the microservices lab: {path}")
+    lab_data_root = (LAB_ROOT / "data").resolve(strict=False)
+    if path == lab_data_root or lab_data_root not in path.parents:
+        raise ValueError(f"database path must be inside the microservices lab data directory: {path}")
     if path == ROOTTRACE_DATABASE.resolve(strict=False):
         raise ValueError("the RootTrace database is not a valid lab target")
     if path.suffix.lower() not in {".db", ".sqlite", ".sqlite3"}:

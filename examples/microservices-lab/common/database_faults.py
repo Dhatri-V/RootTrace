@@ -11,7 +11,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from common.database import (
-    LAB_ROOT,
+    LAB_DATA_ROOT,
     DatabasePoolExhausted,
     SQLiteConnectionPool,
     get_connection_pool,
@@ -55,8 +55,8 @@ class PoolFaultController:
     @staticmethod
     def _lab_database(pool: SQLiteConnectionPool) -> bool:
         path = pool.database_path.resolve(strict=False)
-        lab_root = LAB_ROOT.resolve()
-        return lab_root in path.parents
+        data_root = LAB_DATA_ROOT.resolve(strict=False)
+        return path != data_root and data_root in path.parents
 
     def _state(self, lease: _PoolFaultLease) -> dict[str, int | float | str]:
         pool = get_connection_pool()

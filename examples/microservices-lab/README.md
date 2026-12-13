@@ -110,9 +110,9 @@ printed. For Orders or Inventory, keep the same lab `DATABASE_PATH` configured.
 The script-managed service appends JSON logs to `logs\<service>.jsonl`.
 
 For Orders or Inventory, `--database-path` can select an existing or new SQLite file
-inside this lab; paths outside the lab are rejected. The default is
-`data\microservices_lab.sqlite3`. Orders and Gateway use their usual local upstream
-URLs unless `INVENTORY_URL` or `ORDERS_URL` is set to another localhost URL.
+inside the lab's `data\` directory; paths outside that dedicated directory are rejected.
+The default is `data\microservices_lab.sqlite3`. Orders and Gateway use their usual
+local upstream URLs unless `INVENTORY_URL` or `ORDERS_URL` is set to another localhost URL.
 
 ### Injected latency
 
@@ -157,8 +157,8 @@ $env:DATABASE_POOL_SIZE = "5"
 $env:DATABASE_POOL_ACQUIRE_TIMEOUT = "1"
 ```
 
-Keep the target service's `DATABASE_PATH` inside this lab (the default is
-`data\microservices_lab.sqlite3`). Then run a dry-run:
+Keep the target service's `DATABASE_PATH` inside this lab's `data\` directory (the
+default is `data\microservices_lab.sqlite3`). Then run a dry-run:
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\faults\database_exhaustion.py --service orders --duration 15

@@ -21,7 +21,11 @@ def initialized_order_database(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[Path]:
-    path = tmp_path / "microservices_lab.sqlite3"
+    lab_root = tmp_path / "microservices-lab"
+    data_root = lab_root / "data"
+    path = data_root / "microservices_lab.sqlite3"
+    monkeypatch.setattr(database, "LAB_ROOT", lab_root)
+    monkeypatch.setattr(database, "LAB_DATA_ROOT", data_root)
     monkeypatch.setattr(database, "DATABASE_PATH", path)
     try:
         database.initialize_database()
@@ -101,6 +105,89 @@ def test_reservation_rejections_do_not_create_order(
     assert error.value.status_code == status_code
     assert error.value.detail == detail
     assert _order_count() == 0
+
+
+@pytest.mark.parametrize(
+    "inventory_body",
+    [
+        {"sku": "widget-1", "available": False, "available_quantity": 7},
+        {"sku": "other-widget", "available": True, "available_quantity": 7},
+    ],
+)
+def test_inconsistent_reservation_response_is_rejected_without_release(
+    initialized_order_database: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    inventory_body: dict[str, object],
+) -> None:
+    calls: list[str] = []
+
+    def inventory_request(url: str, **kwargs: Any) -> UpstreamResponse:
+        calls.append(url)
+        return UpstreamResponse(200, json.dumps(inventory_body).encode("utf-8"), "application/json")
+
+    monkeypatch.setattr(orders, "request_upstream", inventory_request)
+
+    with pytest.raises(HTTPException) as error:
+        orders.create_order(OrderRequest(sku="widget-1", quantity=3))
+
+    assert error.value.status_code == 502
+    assert error.value.detail == "inconsistent inventory reservation response"
+    assert _order_count() == 0
+    assert len(calls) == 1
+    assert calls[0].endswith("/inventory/widget-1/reserve")
+
+
+def test_malformed_reservation_response_is_not_blindly_released(
+    initialized_order_database: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    calls: list[str] = []
+
+    def inventory_request(url: str, **kwargs: Any) -> UpstreamResponse:
+        calls.append(url)
+        if url.endswith("/reserve"):
+            reservation = ReservationRequest.model_validate(kwargs["payload"])
+            reserve_inventory("widget-1", reservation)
+            return UpstreamResponse(200, b"not-json", "application/json")
+        raise AssertionError("an unconfirmed reservation must not be released")
+
+    monkeypatch.setattr(orders, "request_upstream", inventory_request)
+    with caplog.at_level(logging.ERROR):
+        with pytest.raises(HTTPException) as error:
+            orders.create_order(OrderRequest(sku="widget-1", quantity=3))
+
+    assert error.value.status_code == 502
+    assert error.value.detail == "invalid inventory response"
+    assert _stock() == 7
+    assert _order_count() == 0
+    assert len(calls) == 1
+    assert "inventory_reservation_outcome_unknown" in [
+        record.getMessage() for record in caplog.records
+    ]
+
+
+def test_unexpected_inventory_http_error_does_not_create_order(
+    initialized_order_database: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(
+        orders,
+        "request_upstream",
+        lambda *args, **kwargs: UpstreamResponse(500, b"{}", "application/json"),
+    )
+
+    with caplog.at_level(logging.ERROR):
+        with pytest.raises(HTTPException) as error:
+            orders.create_order(OrderRequest(sku="widget-1", quantity=3))
+
+    assert error.value.status_code == 503
+    assert error.value.detail == "inventory service error"
+    assert _order_count() == 0
+    assert "inventory_reservation_outcome_unknown" in [
+        record.getMessage() for record in caplog.records
+    ]
 
 
 def test_unavailable_inventory_returns_503_without_creating_order(

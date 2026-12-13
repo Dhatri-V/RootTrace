@@ -12,7 +12,11 @@ from inventory.app import release_inventory, reserve_inventory
 
 @pytest.fixture
 def initialized_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
-    path = tmp_path / "microservices_lab.sqlite3"
+    lab_root = tmp_path / "microservices-lab"
+    data_root = lab_root / "data"
+    path = data_root / "microservices_lab.sqlite3"
+    monkeypatch.setattr(database, "LAB_ROOT", lab_root)
+    monkeypatch.setattr(database, "LAB_DATA_ROOT", data_root)
     monkeypatch.setattr(database, "DATABASE_PATH", path)
     try:
         database.initialize_database()

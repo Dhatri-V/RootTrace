@@ -1,7 +1,7 @@
 name: roottrace-microservices-lab
 
 x-common-environment: &common-environment
-  DATABASE_PATH: /data/microservices_lab.sqlite3
+  DATABASE_PATH: /app/data/microservices_lab.sqlite3
   PYTHONUNBUFFERED: "1"
 
 x-python-service: &python-service
@@ -9,7 +9,7 @@ x-python-service: &python-service
   image: roottrace-microservices-lab:phase1
   restart: unless-stopped
   volumes:
-    - sqlite-data:/data
+    - sqlite-data:/app/data
 
 services:
   inventory:

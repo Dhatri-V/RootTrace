@@ -13,8 +13,9 @@ from threading import Condition, Lock
 from fastapi import FastAPI
 
 LAB_ROOT = Path(__file__).resolve().parents[1]
+LAB_DATA_ROOT = LAB_ROOT / "data"
 DATABASE_PATH = Path(
-    os.getenv("DATABASE_PATH", str(LAB_ROOT / "data" / "microservices_lab.sqlite3"))
+    os.getenv("DATABASE_PATH", str(LAB_DATA_ROOT / "microservices_lab.sqlite3"))
 ).expanduser()
 INITIALIZATION_SQL = LAB_ROOT / "init.sql"
 SQLITE_BUSY_TIMEOUT_SECONDS = 10.0
@@ -22,6 +23,28 @@ MAX_DATABASE_POOL_SIZE = 32
 MAX_DATABASE_POOL_ACQUIRE_TIMEOUT_SECONDS = 30.0
 SERVICE_NAME = os.getenv("SERVICE_NAME", "microservices-lab")
 _pool_logger = logging.getLogger(SERVICE_NAME)
+
+
+def _resolve_database_path(database_path: Path | str | None = None) -> Path:
+    configured_path = DATABASE_PATH if database_path is None else database_path
+    try:
+        lab_root = LAB_ROOT.resolve(strict=False)
+        if LAB_DATA_ROOT.is_symlink():
+            raise ValueError("the dedicated lab data directory must not be a symlink")
+        expected_data_root = lab_root / "data"
+        data_root = LAB_DATA_ROOT.resolve(strict=False)
+        resolved_path = Path(configured_path).expanduser().resolve(strict=False)
+    except (OSError, RuntimeError) as error:
+        raise ValueError(f"DATABASE_PATH cannot be resolved: {configured_path}") from error
+    if data_root != expected_data_root:
+        raise ValueError(
+            f"the dedicated lab data directory must resolve to {expected_data_root}"
+        )
+    if resolved_path == data_root or data_root not in resolved_path.parents:
+        raise ValueError(
+            f"DATABASE_PATH must resolve inside the dedicated lab data directory: {resolved_path}"
+        )
+    return resolved_path
 
 
 def _positive_integer_setting(name: str, default: int, maximum: int) -> int:
@@ -75,7 +98,7 @@ class SQLiteConnectionPool:
                 "acquire_timeout must be greater than 0 and no more than "
                 f"{MAX_DATABASE_POOL_ACQUIRE_TIMEOUT_SECONDS} seconds"
             )
-        self.database_path = database_path
+        self.database_path = _resolve_database_path(database_path)
         self.max_size = max_size
         self.acquire_timeout = acquire_timeout
         self._condition = Condition()
@@ -247,7 +270,7 @@ _connection_pool_key: tuple[Path, int, float] | None = None
 def get_connection_pool() -> SQLiteConnectionPool:
     global _connection_pool, _connection_pool_key
     key = (
-        Path(DATABASE_PATH).expanduser().resolve(strict=False),
+        _resolve_database_path(DATABASE_PATH),
         DATABASE_POOL_SIZE,
         DATABASE_POOL_ACQUIRE_TIMEOUT,
     )
@@ -287,7 +310,8 @@ def database_connection() -> Iterator[sqlite3.Connection]:
 
 
 def initialize_database() -> None:
-    DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    database_path = _resolve_database_path(DATABASE_PATH)
+    database_path.parent.mkdir(parents=True, exist_ok=True)
     with database_connection() as connection:
         connection.executescript(INITIALIZATION_SQL.read_text(encoding="utf-8"))
 

@@ -451,6 +451,108 @@ def test_malformed_lines_report_file_and_line_number(tmp_path: Path) -> None:
         _collect(path)
 
 
+def test_duplicate_input_path_is_processed_once(tmp_path: Path) -> None:
+    path = _write_logs(
+        tmp_path / "duplicate.jsonl",
+        [
+            _log(
+                timestamp="2026-12-13T10:00:01Z",
+                service="orders",
+                level="ERROR",
+                status_code=500,
+                duration_ms=12.5,
+            )
+        ],
+    )
+
+    once = _collect(path)
+    twice = collect_records(
+        [path, path],
+        scenario="sqlite-writer-contention",
+        start=WINDOW_START,
+        end=WINDOW_END,
+    )
+
+    assert twice.records == once.records
+    assert twice.counts == once.counts
+    assert twice.ignored_outside_window == once.ignored_outside_window
+    assert twice.ignored_non_request_events == once.ignored_non_request_events
+
+
+def test_distinct_input_files_with_identical_contents_are_both_processed(
+    tmp_path: Path,
+) -> None:
+    log = _log(timestamp="2026-12-13T10:00:01Z", service="orders")
+    first_path = _write_logs(tmp_path / "first.jsonl", [log])
+    second_path = _write_logs(tmp_path / "second.jsonl", [log])
+
+    result = collect_records(
+        [first_path, second_path],
+        scenario="sqlite-writer-contention",
+        start=WINDOW_START,
+        end=WINDOW_END,
+    )
+
+    assert result.counts["app.request_summary"] == 1
+    summary = next(
+        record for record in result.records if record["cloudrca_record"] == "app.request_summary"
+    )
+    assert summary["request_count"] == 2
+    assert summary["source_files"] == ["first.jsonl", "second.jsonl"]
+
+
+def test_exponent_overflow_in_input_field_is_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "overflow.jsonl"
+    line = json.dumps(_log(timestamp="2026-12-13T10:00:01Z", service="orders"))
+    path.write_text(line[:-1] + ',"duration_ms":1e999}\n', encoding="utf-8")
+
+    with pytest.raises(CollectionInputError, match=r"overflow\.jsonl:1: invalid JSON"):
+        _collect(path)
+
+
+def test_nested_exponent_overflow_is_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "nested-overflow.jsonl"
+    line = json.dumps(_log(timestamp="2026-12-13T10:00:01Z", service="orders"))
+    path.write_text(line[:-1] + ',"metadata":{"values":[1e999]}}\n', encoding="utf-8")
+
+    with pytest.raises(CollectionInputError, match=r"nested-overflow\.jsonl:1: invalid JSON"):
+        _collect(path)
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_nonstandard_json_constants_remain_rejected(
+    tmp_path: Path,
+    constant: str,
+) -> None:
+    path = tmp_path / "nonstandard.jsonl"
+    line = json.dumps(_log(timestamp="2026-12-13T10:00:01Z", service="orders"))
+    path.write_text(line[:-1] + f',"duration_ms":{constant}}}\n', encoding="utf-8")
+
+    with pytest.raises(CollectionInputError, match=r"nonstandard\.jsonl:1: invalid JSON"):
+        _collect(path)
+
+
+def test_finite_numeric_values_are_accepted(tmp_path: Path) -> None:
+    path = _write_logs(
+        tmp_path / "finite.jsonl",
+        [
+            _log(
+                timestamp="2026-12-13T10:00:01Z",
+                service="orders",
+                duration_ms=12.5,
+            )
+        ],
+    )
+
+    result = _collect(path)
+
+    summary = next(
+        record for record in result.records if record["cloudrca_record"] == "app.request_summary"
+    )
+    assert summary["p95_duration_ms"] == 12.5
+    assert summary["max_duration_ms"] == 12.5
+
+
 def test_empty_input_writes_an_empty_jsonl_file(tmp_path: Path) -> None:
     input_path = tmp_path / "empty.jsonl"
     input_path.write_text("", encoding="utf-8")
