@@ -1,0 +1,65 @@
+name: roottrace-microservices-lab
+
+x-common-environment: &common-environment
+  DATABASE_PATH: /data/microservices_lab.sqlite3
+  PYTHONUNBUFFERED: "1"
+
+x-python-service: &python-service
+  build: .
+  image: roottrace-microservices-lab:phase1
+  restart: unless-stopped
+  volumes:
+    - sqlite-data:/data
+
+services:
+  inventory:
+    <<: *python-service
+    command: ["uvicorn", "inventory.app:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    environment:
+      <<: *common-environment
+      SERVICE_NAME: inventory
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+
+  orders:
+    <<: *python-service
+    command: ["uvicorn", "orders.app:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    environment:
+      <<: *common-environment
+      SERVICE_NAME: orders
+      INVENTORY_URL: http://inventory:8000
+    depends_on:
+      inventory:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+
+  gateway:
+    <<: *python-service
+    command: ["uvicorn", "gateway.app:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    environment:
+      <<: *common-environment
+      SERVICE_NAME: gateway
+      ORDERS_URL: http://orders:8000
+    ports:
+      - "127.0.0.1:8080:8000"
+    depends_on:
+      orders:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+
+volumes:
+  sqlite-data:
