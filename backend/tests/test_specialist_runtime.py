@@ -388,3 +388,25 @@ def test_real_cli_adapter_uses_validated_jcode_arguments(monkeypatch: pytest.Mon
     assert run_command[-3:] == ["run", "--json", "prompt"]
     assert configured_homes[0].name.startswith("cloudrca-specialist-")
     assert configured_homes[0] != configured_homes[1]
+
+
+def test_cli_authentication_error_names_env_variable_without_provider_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    def configure(binary: Path, home: Path, spec: object, timeout: float) -> None:
+        del binary, home, spec, timeout
+
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        del kwargs
+        if "run" in command:
+            return subprocess.CompletedProcess(command, 1, "", "HTTP 401: API key not valid: private detail")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(specialist_module, "configure_provider", configure)
+    monkeypatch.setattr(subprocess, "run", run)
+    runtime_config = config(
+        provider_base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+        api_key_env="GEMINI_API_KEY",
+    )
+    with JCodeCliTransport().session(runtime_config, "correlation-1") as session:
+        with pytest.raises(JCodeConfigurationError, match="GEMINI_API_KEY") as raised:
+            session.complete("prompt", 10)
+    assert "private detail" not in str(raised.value)
