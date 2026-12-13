@@ -3,7 +3,8 @@
 
 const API = "/api/v1";
 const app = document.getElementById("app");
-const state = { incidents: null, artifactsByJob: new Map(), analysis: null, poller: null };
+const state = { incidents: null, artifactsByJob: new Map(), analysis: null, poller: null, criticalIncident: null, acknowledgedIncidentIds: null, buzzerPlayed: false };
+const ACKNOWLEDGED_INCIDENTS_KEY = "cloudrca-acknowledged-incidents";
 
 const LAYERS = [
   ["application", "Application", "App and API"],
@@ -166,6 +167,70 @@ function investigationEvaluation(incident, data, report) {
     },
   );
 }
+function acknowledgedIncidentIds() {
+  if (state.acknowledgedIncidentIds) return state.acknowledgedIncidentIds;
+  try {
+    const saved = JSON.parse(localStorage.getItem(ACKNOWLEDGED_INCIDENTS_KEY) || "[]");
+    state.acknowledgedIncidentIds = new Set(Array.isArray(saved) ? saved.map(String) : []);
+  } catch {
+    state.acknowledgedIncidentIds = new Set();
+  }
+  return state.acknowledgedIncidentIds;
+}
+function updateCriticalAlert(items = state.incidents || []) {
+  const alert = document.getElementById("critical-alert");
+  if (!alert) return;
+  const acknowledged = acknowledgedIncidentIds();
+  const incident = items.find((item) => String(item.payload.severity || "").toLowerCase() === "critical" &&
+    !acknowledged.has(String(item.payload.incident_id || item.artifact_id)));
+  const wasFrozen = Boolean(state.criticalIncident);
+  state.criticalIncident = incident || null;
+  document.querySelectorAll('a[href="#/analyze"]').forEach((link) => {
+    link.setAttribute("aria-disabled", String(Boolean(incident)));
+    link.classList.toggle("analysis-frozen", Boolean(incident));
+  });
+  if (!incident) {
+    alert.hidden = true;
+    alert.replaceChildren();
+  } else {
+    const incidentId = incident.payload.incident_id || incident.artifact_id;
+    const artifactId = incident.artifact_id || incidentId;
+    alert.innerHTML = `<strong>Critical incident: ${esc(summaryOf(incident.payload))}</strong>
+      <a class="btn" href="#/incidents/${esc(artifactId)}">Open</a>
+      <button class="btn" type="button" data-acknowledge="${esc(incidentId)}">Acknowledge</button>
+      <span class="freeze-message">Frozen until the critical incident is acknowledged</span>`;
+    alert.hidden = false;
+  }
+  if (wasFrozen !== Boolean(state.criticalIncident) && location.hash.startsWith("#/analyze")) renderAnalyze();
+}
+function acknowledgeCriticalIncident(id) {
+  const ids = acknowledgedIncidentIds();
+  ids.add(String(id));
+  try { localStorage.setItem(ACKNOWLEDGED_INCIDENTS_KEY, JSON.stringify([...ids])); } catch { /* the choice remains for this page */ }
+  updateCriticalAlert();
+}
+function playCriticalBeep() {
+  const AudioContext = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContext) return;
+  try {
+    const context = new AudioContext();
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
+    oscillator.frequency.value = 880;
+    gain.gain.setValueAtTime(0.0001, context.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.15, context.currentTime + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, context.currentTime + 0.2);
+    oscillator.connect(gain);
+    gain.connect(context.destination);
+    oscillator.addEventListener("ended", () => context.close(), { once: true });
+    oscillator.start();
+    oscillator.stop(context.currentTime + 0.21);
+    if (context.state === "suspended") context.resume().catch(() => {});
+  } catch { /* audio is optional when the browser blocks it */ }
+}
+function isAnalysisFrozen() {
+  return Boolean(state.criticalIncident);
+}
 
 async function api(path, options) {
   const response = await fetch(`${API}${path}`, options);
@@ -177,7 +242,10 @@ async function api(path, options) {
   return response.json();
 }
 async function allIncidents(force = false) {
-  if (state.incidents && !force) return state.incidents;
+  if (state.incidents && !force) {
+    updateCriticalAlert();
+    return state.incidents;
+  }
   const items = [];
   for (;;) {
     const page = await api(`/incidents?offset=${items.length}&limit=50`);
@@ -186,6 +254,7 @@ async function allIncidents(force = false) {
   }
   items.sort((a, b) => String(b.payload.timestamp || "").localeCompare(String(a.payload.timestamp || "")));
   state.incidents = items;
+  updateCriticalAlert(items);
   return items;
 }
 async function jobArtifacts(jobId) {
@@ -454,13 +523,15 @@ async function renderIncident(id) {
 // ---------- analyze ----------
 function renderAnalyze() {
   const a = state.analysis;
+  const frozen = isAnalysisFrozen();
+  const freezeNotice = frozen ? '<div class="alert bad critical-freeze"><div><b>Frozen until the critical incident is acknowledged</b></div></div>' : "";
   const head = pageHead([["CloudRCA", "#/"], ["Run analysis"]], "Run analysis", "Upload logs and metrics, then let the agents find the root cause. A run usually takes 3 to 10 minutes.");
   if (!a) {
-    app.innerHTML = head + `<div class="grid cols-2">
-      ${container("Upload your logs", `<label class="drop" id="drop"><input id="file" type="file" accept=".json,.jsonl" hidden>
+    app.innerHTML = head + freezeNotice + `<div class="grid cols-2">
+      ${container("Upload your logs", `<label class="drop" id="drop"><input id="file" type="file" accept=".json,.jsonl" hidden ${frozen ? "disabled" : ""}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4M7.5 8.5 12 4l4.5 4.5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
         <b>Drop a JSON or JSONL file here, or click to choose one</b><span class="muted">For example the incident.jsonl the Splitwise collector writes.</span></label>`)}
-      ${container("Try the sample incident", `<p style="margin-top:0">A small made-up incident: a Redis database slowed down because its VM ran out of CPU. Good for a quick demo.</p><button class="btn primary" id="sample">Use the sample</button>`)}</div>`;
+      ${container("Try the sample incident", `<p style="margin-top:0">A small made-up incident: a Redis database slowed down because its VM ran out of CPU. Good for a quick demo.</p><button class="btn primary" id="sample" ${frozen ? "disabled" : ""}>Use the sample</button>`)}</div>`;
     const drop = document.getElementById("drop");
     const file = document.getElementById("file");
     file.addEventListener("change", () => file.files[0] && upload(file.files[0]));
@@ -481,22 +552,23 @@ function renderAnalyze() {
   const v = a.dataset.validation || {};
   let result = "";
   if (!job) {
-    result = `<button class="btn primary" id="start">Start analysis</button>`;
+    result = `<button class="btn primary" id="start" ${frozen ? "disabled" : ""}>Start analysis</button>`;
   } else if (["queued", "running"].includes(job.status)) {
     const seconds = Math.round((Date.now() - a.started) / 1000);
     result = `<span class="status info"><span class="spinner"></span>The agents are working… ${Math.floor(seconds / 60)}m ${seconds % 60}s</span>`;
   } else if (failed) {
-    result = `<div class="alert bad">${ICON.bad}<div><b>The analysis ${esc(job.status)}.</b>${esc(job.error || "")}</div></div><p><button class="btn" id="retry">Retry</button> <button class="btn-link" id="reset">Analyze another file</button></p>`;
+    result = `<div class="alert bad">${ICON.bad}<div><b>The analysis ${esc(job.status)}.</b>${esc(job.error || "")}</div></div><p><button class="btn" id="retry" ${frozen ? "disabled" : ""}>Retry</button> <button class="btn-link" id="reset">Analyze another file</button></p>`;
   } else {
     const link = a.incident ? `<a class="btn primary" href="#/incidents/${esc(a.incident)}">View root cause</a>` : '<a class="btn primary" href="#/incidents">View incidents</a>';
     result = `<div class="alert ok">${ICON.ok}<div><b>Analysis ${esc(job.status)}.</b>The results are ready.</div></div><p>${link} <button class="btn-link" id="reset">Analyze another file</button></p>`;
   }
-  app.innerHTML = head + container("Analysis", `${progress}<div class="kv" style="margin:18px 0">${[["File", esc(a.dataset.filename)], ["Records", esc(v.record_count ?? "—")], ["Format", esc(String(v.format || "—").toUpperCase())], ["Job", `<span class="mono">${esc(job ? job.job_id.slice(0, 8) : "not started")}</span>`]].map(([k, val]) => `<div><div class="k">${k}</div><div class="v">${val}</div></div>`).join("")}</div>${result}`);
+  app.innerHTML = head + freezeNotice + container("Analysis", `${progress}<div class="kv" style="margin:18px 0">${[["File", esc(a.dataset.filename)], ["Records", esc(v.record_count ?? "—")], ["Format", esc(String(v.format || "—").toUpperCase())], ["Job", `<span class="mono">${esc(job ? job.job_id.slice(0, 8) : "not started")}</span>`]].map(([k, val]) => `<div><div class="k">${k}</div><div class="v">${val}</div></div>`).join("")}</div>${result}`);
   document.getElementById("start")?.addEventListener("click", start);
   document.getElementById("retry")?.addEventListener("click", retry);
   document.getElementById("reset")?.addEventListener("click", () => { state.analysis = null; renderAnalyze(); });
 }
 async function upload(file) {
+  if (isAnalysisFrozen()) return;
   const body = new FormData();
   body.append("file", file, file.name);
   try {
@@ -507,6 +579,7 @@ async function upload(file) {
   }
 }
 async function start() {
+  if (isAnalysisFrozen()) return;
   try {
     state.analysis.job = await api(`/datasets/${state.analysis.dataset.dataset_id}/analysis`, { method: "POST" });
     state.analysis.started = Date.now();
@@ -514,6 +587,7 @@ async function start() {
   } catch (error) { app.insertAdjacentHTML("beforeend", failure(error)); }
 }
 async function retry() {
+  if (isAnalysisFrozen()) return;
   state.analysis.job = await api(`/analysis-jobs/${state.analysis.job.job_id}/retry`, { method: "POST" });
   state.analysis.started = Date.now();
   poll();
@@ -530,6 +604,7 @@ function poll() {
       const incidents = artifacts.filter((x) => x.kind === "incident");
       a.incident = (incidents.find((x) => x.payload.analysis_outcome === "rca_reported") || incidents[0] || {}).artifact_id;
       state.incidents = null;
+      allIncidents().catch(() => {});
     }
     if (location.hash.startsWith("#/analyze")) renderAnalyze();
   };
@@ -554,6 +629,7 @@ async function route() {
   const hash = location.hash || "#/";
   const [, section, id] = hash.split("/");
   document.querySelectorAll("[data-nav]").forEach((link) => link.classList.toggle("active", link.dataset.nav === (section || "dashboard")));
+  if (section === "analyze" || section === "how" || (section === "incidents" && id)) allIncidents().catch(() => {});
   try {
     if (section === "incidents" && id) await renderIncident(decodeURIComponent(id));
     else if (section === "incidents") await renderIncidents();
@@ -563,11 +639,24 @@ async function route() {
   } catch (error) {
     app.innerHTML = failure(error);
   }
+  updateCriticalAlert();
   app.focus({ preventScroll: true });
 }
 app.addEventListener("click", (event) => {
   const row = event.target.closest("tr[data-href]");
   if (row && !event.target.closest("a, button, summary")) location.hash = row.dataset.href;
+});
+document.getElementById("critical-alert").addEventListener("click", (event) => {
+  const acknowledge = event.target.closest("[data-acknowledge]");
+  if (acknowledge) acknowledgeCriticalIncident(acknowledge.dataset.acknowledge);
+});
+document.addEventListener("click", () => {
+  if (!state.criticalIncident || state.buzzerPlayed) return;
+  state.buzzerPlayed = true;
+  playCriticalBeep();
+}, true);
+document.addEventListener("click", (event) => {
+  if (isAnalysisFrozen() && event.target.closest('a[href="#/analyze"]')) event.preventDefault();
 });
 async function checkBackend() {
   const badge = document.getElementById("backend-status");

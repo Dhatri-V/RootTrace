@@ -28,6 +28,10 @@ def test_api_serves_the_browser_console(tmp_path: Path) -> None:
     assert 'api(`/datasets/${encodeURIComponent(datasetId)}/analysis`, { method: "POST" })' in script
     assert 'filename: "Replay of " + title' in script
     assert 'location.hash = "#/analyze";' in script and "poll();" in script
+    assert 'id="critical-alert"' in page.text
+    for asset, marker in (("app.js", "cloudrca-acknowledged-incidents"), ("app.js", "AudioContext"),
+                          ("app.js", "Frozen until the critical incident is acknowledged"), ("app.css", ".critical-banner")):
+        assert marker in client.get(f"/ui/{asset}").text
     assert client.get("/healthz").json() == {"status": "ok"}
 
 
