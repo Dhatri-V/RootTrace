@@ -1,0 +1,11 @@
+{
+  "scenario_id": "splitwise_write_concurrency",
+  "description": "SQLite lock errors follow a sharp application write-concurrency increase while the VM remains healthy.",
+  "synthetic": true,
+  "dataset": "splitwise_write_concurrency.jsonl",
+  "expected": {
+    "layer": "application",
+    "component_id": "splitwise-api",
+    "cause": "Application write concurrency exceeds SQLite's single-writer capacity; the lock error is reported by the database."
+  }
+}

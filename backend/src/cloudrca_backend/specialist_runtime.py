@@ -64,6 +64,8 @@ class SpecialistRuntimeConfig(BaseModel):
     max_events: Annotated[int, Field(gt=0)]
     max_prompt_characters: Annotated[int, Field(gt=0)]
     max_repair_attempts: Annotated[int, Field(ge=0, le=3)]
+    max_retries: Annotated[int, Field(ge=0, le=3)] = 0
+    retry_backoff_seconds: Annotated[float, Field(ge=0, le=8)] = 1.0
     prompt_version: str = Field(min_length=1, max_length=128)
 
     @model_validator(mode="after")
@@ -149,6 +151,56 @@ class JCodeSession(Protocol):
         ...
 
 
+def _is_retryable_provider_error(error: JCodeProviderError) -> bool:
+    message = str(error).lower()
+    return bool(
+        re.search(r"\b(?:408|425|429|5\d\d)\b", message)
+        or any(
+            phrase in message
+            for phrase in (
+                "temporar",
+                "temporarily unavailable",
+                "connection reset",
+                "connection refused",
+                "connection aborted",
+                "connection error",
+                "could not connect",
+                "network is unreachable",
+                "service unavailable",
+                "rate limit",
+                "too many requests",
+                "try again",
+                "overloaded",
+                "resource exhausted",
+                "timed out",
+                "timeout",
+            )
+        )
+    )
+
+
+def complete_with_retries(
+    session: JCodeSession,
+    prompt: str,
+    timeout_seconds: float,
+    *,
+    max_retries: int,
+    backoff_seconds: float,
+) -> JCodeResponse:
+    """Retry transient provider failures a bounded number of times."""
+    for attempt in range(max_retries + 1):
+        try:
+            return session.complete(prompt, timeout_seconds)
+        except JCodeTimeoutError:
+            if attempt >= max_retries:
+                raise
+        except JCodeProviderError as exc:
+            if attempt >= max_retries or not _is_retryable_provider_error(exc):
+                raise
+        time.sleep(min(backoff_seconds * (2**attempt), 8.0))
+    raise AssertionError("bounded provider retry loop exited unexpectedly")
+
+
 class JCodeTransport(Protocol):
     def session(
         self, config: SpecialistRuntimeConfig, correlation_id: str
@@ -204,6 +256,8 @@ def load_specialist_runtime_config(
             max_events=_integer(values, "CLOUDRCA_SPECIALIST_MAX_EVENTS", 100),
             max_prompt_characters=_integer(values, "CLOUDRCA_SPECIALIST_MAX_PROMPT_CHARACTERS", 50_000),
             max_repair_attempts=_integer(values, "CLOUDRCA_SPECIALIST_MAX_REPAIR_ATTEMPTS", 1),
+            max_retries=_integer(values, "CLOUDRCA_SPECIALIST_MAX_RETRIES", 2),
+            retry_backoff_seconds=_number(values, "CLOUDRCA_SPECIALIST_RETRY_BACKOFF_SECONDS", 1.0),
             prompt_version=values.get("CLOUDRCA_SPECIALIST_PROMPT_VERSION", "specialist-v1").strip(),
         )
     except ValidationError as exc:
@@ -474,6 +528,11 @@ class _JCodeCliSession:
             raise JCodeConfigurationError(f"JCode executable could not start: {exc}") from exc
         if completed.returncode:
             detail = (completed.stderr or completed.stdout).strip()
+            if re.search(r"\b(?:401|403)\b", detail) or re.search(
+                r"unauthorized|invalid api[- ]?key|api key not valid|authentication failed", detail, re.IGNORECASE
+            ):
+                credential = self._config.api_key_env or "configured provider credentials"
+                raise JCodeConfigurationError(f"Provider authentication failed; check {credential}")
             raise JCodeProviderError(f"JCode exited {completed.returncode}: {detail}")
         try:
             envelope = json.loads(completed.stdout)
@@ -674,7 +733,13 @@ class SpecialistRuntime:
             with self._transport.session(self._config, correlation_id) as session:
                 current_prompt = prompt
                 while True:
-                    response = session.complete(current_prompt, self._config.timeout_seconds)
+                    response = complete_with_retries(
+                        session,
+                        current_prompt,
+                        self._config.timeout_seconds,
+                        max_retries=self._config.max_retries,
+                        backoff_seconds=self._config.retry_backoff_seconds,
+                    )
                     session_id = response.session_id
                     usage = usage.plus(response.usage)
                     try:

@@ -35,6 +35,7 @@ from .specialist_runtime import (
     _number,
     _repair_prompt,
     _required,
+    complete_with_retries,
     unwrap_code_fence,
 )
 
@@ -101,17 +102,22 @@ class MainRcaError(RuntimeError):
 def load_main_rca_runtime_config(settings: Settings, environ: Mapping[str, str]) -> SpecialistRuntimeConfig:
     """Load GLM/JCode settings while retaining only the credential variable name."""
     api_key_env = environ.get("CLOUDRCA_GLM_API_KEY_ENV", "").strip() or None
+    provider_base_url = _required(environ, "CLOUDRCA_GLM_BASE_URL")
+    if not provider_base_url.startswith(("http://localhost", "http://127.0.0.1")) and not api_key_env:
+        raise SettingsError("Missing required main RCA configuration: CLOUDRCA_GLM_API_KEY_ENV")
     try:
         config = SpecialistRuntimeConfig(
             jcode_binary=settings.jcode_binary,
             provider_profile=_required(environ, "CLOUDRCA_GLM_PROVIDER_PROFILE"),
-            provider_base_url=_required(environ, "CLOUDRCA_GLM_BASE_URL"),
+            provider_base_url=provider_base_url,
             model=_required(environ, "CLOUDRCA_GLM_MODEL"),
             api_key_env=api_key_env,
             timeout_seconds=_number(environ, "CLOUDRCA_MAIN_RCA_TIMEOUT_SECONDS", 60),
             max_events=_integer(environ, "CLOUDRCA_MAIN_RCA_MAX_EVENTS", 100),
             max_prompt_characters=_integer(environ, "CLOUDRCA_MAIN_RCA_MAX_PROMPT_CHARACTERS", 50_000),
             max_repair_attempts=_integer(environ, "CLOUDRCA_MAIN_RCA_MAX_REPAIR_ATTEMPTS", 1),
+            max_retries=_integer(environ, "CLOUDRCA_MAIN_RCA_MAX_RETRIES", 2),
+            retry_backoff_seconds=_number(environ, "CLOUDRCA_MAIN_RCA_RETRY_BACKOFF_SECONDS", 1.0),
             prompt_version=environ.get("CLOUDRCA_MAIN_RCA_PROMPT_VERSION", "main-rca-v2").strip(),
         )
     except ValidationError as exc:
@@ -496,7 +502,13 @@ class MainRcaAgent:
             with self._transport.session(self._config, correlation_id) as session:
                 current = prompt
                 while True:
-                    response = session.complete(current, self._config.timeout_seconds)
+                    response = complete_with_retries(
+                        session,
+                        current,
+                        self._config.timeout_seconds,
+                        max_retries=self._config.max_retries,
+                        backoff_seconds=self._config.retry_backoff_seconds,
+                    )
                     session_id, usage = response.session_id, usage.plus(response.usage)
                     try:
                         report = validate_main_rca_report(unwrap_code_fence(response.text), request, self._config)

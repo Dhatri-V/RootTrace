@@ -3,7 +3,8 @@
 
 const API = "/api/v1";
 const app = document.getElementById("app");
-const state = { incidents: null, artifactsByJob: new Map(), analysis: null, poller: null };
+const state = { incidents: null, artifactsByJob: new Map(), analysis: null, poller: null, criticalIncident: null, acknowledgedIncidentIds: null, buzzerPlayed: false };
+const ACKNOWLEDGED_INCIDENTS_KEY = "cloudrca-acknowledged-incidents";
 
 const LAYERS = [
   ["application", "Application", "App and API"],
@@ -52,6 +53,236 @@ function outcomeStatus(outcome) {
 const confidence = (value) => (value && typeof value === "object" ? `${titleCase(value.level || "n/a")} (${value.score ?? "n/a"})` : "—");
 const summaryOf = (payload) => tidy(payload.summary || payload.probable_root_cause || payload.incident_id || "Incident");
 
+const SPECIALIST_LAYERS = new Set(["database", "vm_guest_os", "host_hypervisor"]);
+const clamp01 = (value) => (Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0);
+
+function evaluateInvestigation(incident, data, report) {
+  const p = incident?.payload || {};
+  const fromEvents = (data?.events || []).map((e) => e?.payload?.event_id).filter((id) => id != null && id !== "").map(String);
+  const eventIds = new Set(fromEvents.length ? fromEvents : (p.event_ids || []).filter((id) => id != null && id !== "").map(String));
+  const citedIds = new Set();
+  if (report) {
+    const collectRefs = (refs) => {
+      for (const ref of Array.isArray(refs) ? refs : []) {
+        const refId = ref?.reference_id != null ? String(ref.reference_id) : "";
+        if (refId && eventIds.has(refId)) citedIds.add(refId);
+      }
+    };
+    collectRefs(report.evidence);
+    for (const edge of Array.isArray(report.causal_chain) ? report.causal_chain : []) collectRefs(edge?.evidence);
+    for (const rem of Array.isArray(report.remediations) ? report.remediations : []) collectRefs(rem?.evidence);
+  }
+  const totalEvents = eventIds.size;
+  const citedEvents = citedIds.size;
+  const evidenceCoverage = totalEvents > 0 ? clamp01(citedEvents / totalEvents) : 0;
+
+  const rawLayers = Array.isArray(p.affected_layers) && p.affected_layers.length
+    ? p.affected_layers
+    : (data?.events || []).map((e) => e?.payload?.layer).filter(Boolean);
+  const affectedLayers = new Set(rawLayers.map(String));
+  const specialistLayers = [...affectedLayers].filter((layer) => SPECIALIST_LAYERS.has(layer));
+  const executions = Array.isArray(p.specialist_workflow?.executions) ? p.specialist_workflow.executions : [];
+  const succeededLayers = new Set(
+    executions
+      .filter((exec) => exec && exec.status === "success" && SPECIALIST_LAYERS.has(String(exec.layer)))
+      .map((exec) => String(exec.layer)),
+  );
+  const coveredSpecialists = specialistLayers.filter((layer) => succeededLayers.has(layer)).length;
+  const hasAppOnlyLayers = specialistLayers.length === 0 && affectedLayers.has("application");
+  const agentsRun = specialistLayers.length > 0
+    ? clamp01(coveredSpecialists / specialistLayers.length)
+    : (report && hasAppOnlyLayers ? 1 : 0);
+
+  const altCount = report && Array.isArray(report.alternative_hypotheses) ? report.alternative_hypotheses.length : 0;
+  const isCrossLayer = affectedLayers.size > 1;
+  const alternatives = !report ? 0 : isCrossLayer ? clamp01(altCount / 2) : (altCount >= 1 ? 1 : 0);
+
+  const hasUncertainty = Boolean(report && typeof report.uncertainty === "string" && report.uncertainty.trim());
+  const uncertainty = hasUncertainty ? 1 : 0;
+
+  // Equal weights (25 pts each) across four normalized [0, 1] investigation-rigor metrics -> 0..100 overall score.
+  const score = report ? Math.round(25 * (evidenceCoverage + agentsRun + alternatives + uncertainty)) : null;
+
+  const metrics = [
+    {
+      label: "Evidence coverage",
+      value: evidenceCoverage,
+      detail: `${citedEvents} / ${totalEvents} events (${Math.round(evidenceCoverage * 100)}%)`,
+    },
+    {
+      label: "Agents run",
+      value: agentsRun,
+      detail: specialistLayers.length > 0
+        ? `${coveredSpecialists} / ${specialistLayers.length} specialist layers (${Math.round(agentsRun * 100)}%)`
+        : hasAppOnlyLayers
+          ? `0 / 0 specialist layers (${Math.round(agentsRun * 100)}%, application evidence-only)`
+          : "0 / 0 specialist layers (0%)",
+    },
+    {
+      label: "Alternatives considered",
+      value: alternatives,
+      detail: `${altCount} alternative${altCount === 1 ? "" : "s"} (${Math.round(alternatives * 100)}%)`,
+    },
+    {
+      label: "Uncertainty stated",
+      value: uncertainty,
+      detail: `${hasUncertainty ? "Stated" : "Not stated"} (${Math.round(uncertainty * 100)}%)`,
+    },
+  ];
+  if (score !== null) {
+    // Allocate integer points via largest remainder so displayed row points always sum to the overall score.
+    const raw = metrics.map((m) => 25 * m.value);
+    const floors = raw.map(Math.floor);
+    const remainder = score - floors.reduce((sum, n) => sum + n, 0);
+    raw.map((val, index) => [val - floors[index], index])
+      .sort((a, b) => b[0] - a[0] || a[1] - b[1])
+      .slice(0, remainder)
+      .forEach(([, index]) => { floors[index] += 1; });
+    metrics.forEach((m, index) => { m.points = floors[index]; });
+  }
+
+  return {
+    score,
+    hasReport: Boolean(report),
+    metrics,
+  };
+}
+
+function investigationEvaluation(incident, data, report) {
+  const result = evaluateInvestigation(incident, data, report);
+  const badgeClass = result.score === null ? "" : result.score >= 75 ? " green" : result.score >= 50 ? " amber" : " red";
+  const badgeText = result.score === null ? "Not scored (no RCA report)" : `Score: ${result.score} / 100`;
+  const rows = result.metrics.map((m) => `<tr>
+      <td>${esc(m.label)}</td>
+      <td>${esc(m.detail)}</td>
+      <td class="nowrap mono">${result.hasReport ? `${m.points} / 25` : "—"}</td>
+    </tr>`).join("");
+  return container(
+    "Investigation Quality Evaluation",
+    `<div class="table-wrap"><table><thead><tr><th>Metric</th><th>Measurement</th><th>Points</th></tr></thead><tbody>${rows}</tbody></table></div>`,
+    {
+      description: "Evidence coverage, specialist layer coverage, alternative hypotheses, and stated uncertainty.",
+      actions: `<span class="badge${badgeClass}">${esc(badgeText)}</span>`,
+      flush: true,
+    },
+  );
+}
+function acknowledgedIncidentIds() {
+  if (state.acknowledgedIncidentIds) return state.acknowledgedIncidentIds;
+  try {
+    const saved = JSON.parse(localStorage.getItem(ACKNOWLEDGED_INCIDENTS_KEY) || "[]");
+    state.acknowledgedIncidentIds = new Set(Array.isArray(saved) ? saved.map(String) : []);
+  } catch {
+    state.acknowledgedIncidentIds = new Set();
+  }
+  return state.acknowledgedIncidentIds;
+}
+function updateCriticalAlert(items = state.incidents || []) {
+  const alert = document.getElementById("critical-alert");
+  if (!alert) return;
+  const acknowledged = acknowledgedIncidentIds();
+  const incident = items.find((item) => String(item.payload.severity || "").toLowerCase() === "critical" &&
+    !acknowledged.has(String(item.payload.incident_id || item.artifact_id)));
+  const wasFrozen = Boolean(state.criticalIncident);
+  state.criticalIncident = incident || null;
+  document.querySelectorAll('a[href="#/analyze"]').forEach((link) => {
+    link.setAttribute("aria-disabled", String(Boolean(incident)));
+    link.classList.toggle("analysis-frozen", Boolean(incident));
+  });
+  if (!incident) {
+    alert.hidden = true;
+    alert.replaceChildren();
+  } else {
+    const incidentId = incident.payload.incident_id || incident.artifact_id;
+    const artifactId = incident.artifact_id || incidentId;
+    alert.innerHTML = `<strong>Critical incident: ${esc(summaryOf(incident.payload))}</strong>
+      <a class="btn" href="#/incidents/${esc(artifactId)}">Open</a>
+      <button class="btn" type="button" data-acknowledge="${esc(incidentId)}">Acknowledge</button>
+      <span class="freeze-message">Frozen until the critical incident is acknowledged</span>`;
+    alert.hidden = false;
+  }
+  if (wasFrozen !== Boolean(state.criticalIncident) && location.hash.startsWith("#/analyze")) renderAnalyze();
+}
+function acknowledgeCriticalIncident(id) {
+  const ids = acknowledgedIncidentIds();
+  ids.add(String(id));
+  try { localStorage.setItem(ACKNOWLEDGED_INCIDENTS_KEY, JSON.stringify([...ids])); } catch { /* the choice remains for this page */ }
+  updateCriticalAlert();
+}
+function playCriticalBeep() {
+  const AudioContext = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContext) return;
+  try {
+    const context = new AudioContext();
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
+    oscillator.frequency.value = 880;
+    gain.gain.setValueAtTime(0.0001, context.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.15, context.currentTime + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, context.currentTime + 0.2);
+    oscillator.connect(gain);
+    gain.connect(context.destination);
+    oscillator.addEventListener("ended", () => context.close(), { once: true });
+    oscillator.start();
+    oscillator.stop(context.currentTime + 0.21);
+    if (context.state === "suspended") context.resume().catch(() => {});
+  } catch { /* audio is optional when the browser blocks it */ }
+}
+function isAnalysisFrozen() {
+  return Boolean(state.criticalIncident);
+}
+const REVIEW_KEY_PREFIX = "roottrace-review-";
+const isReviewDecision = (value) => value === "accepted" || value === "rejected";
+function loadReview(incidentId) {
+  if (!incidentId) return {};
+  try {
+    const raw = localStorage.getItem(`${REVIEW_KEY_PREFIX}${incidentId}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    return Object.fromEntries(Object.entries(parsed).filter(([, value]) => isReviewDecision(value)));
+  } catch {
+    return {};
+  }
+}
+function saveReview(incidentId, review) {
+  if (!incidentId) return;
+  try {
+    localStorage.setItem(`${REVIEW_KEY_PREFIX}${incidentId}`, JSON.stringify(review));
+  } catch { /* localStorage may be unavailable or full */ }
+}
+function reviewSummaryText(review, altCount) {
+  const rootDecision = isReviewDecision(review.root) ? review.root : null;
+  let altAccepted = 0;
+  let altRejected = 0;
+  for (let i = 0; i < altCount; i++) {
+    const decision = review[`alt-${i}`];
+    if (decision === "accepted") altAccepted++;
+    else if (decision === "rejected") altRejected++;
+  }
+  if (!rootDecision && altAccepted === 0 && altRejected === 0) return "Engineer review: no decisions recorded.";
+  const rootPart = rootDecision ? `root cause ${rootDecision}` : "root cause not reviewed";
+  if (altCount === 0) return `Engineer review: ${rootPart}.`;
+  const noun = altCount === 1 ? "alternative" : "alternatives";
+  const altParts = [];
+  if (altAccepted > 0) altParts.push(`${altAccepted} of ${altCount} ${noun} accepted`);
+  if (altRejected > 0) altParts.push(`${altRejected} of ${altCount} ${noun} rejected`);
+  if (!altParts.length) altParts.push(`0 of ${altCount} ${noun} reviewed`);
+  return `Engineer review: ${rootPart}, ${altParts.join(", ")}.`;
+}
+function reviewBadgeHtml(decision) {
+  if (decision === "accepted") return '<span class="badge green review-badge">Accepted</span>';
+  if (decision === "rejected") return '<span class="badge red review-badge">Rejected</span>';
+  return "";
+}
+function reviewButtonsHtml(key, decision, targetLabel) {
+  const decisionButtons = [["accepted", "Accept"], ["rejected", "Reject"]]
+    .map(([value, label]) => `<button type="button" class="btn-review" data-review-key="${esc(key)}" data-review-decision="${value}" aria-pressed="${decision === value}" aria-label="${esc(`${label} ${targetLabel}`)}">${label}</button>`)
+    .join("");
+  const clearButton = `<button type="button" class="btn-review" data-review-key="${esc(key)}" data-review-action="clear" aria-label="${esc(`Clear decision for ${targetLabel}`)}"${decision ? "" : " disabled"}>Clear</button>`;
+  return `${decisionButtons}${clearButton}`;
+}
+
 async function api(path, options) {
   const response = await fetch(`${API}${path}`, options);
   if (!response.ok) {
@@ -62,7 +293,10 @@ async function api(path, options) {
   return response.json();
 }
 async function allIncidents(force = false) {
-  if (state.incidents && !force) return state.incidents;
+  if (state.incidents && !force) {
+    updateCriticalAlert();
+    return state.incidents;
+  }
   const items = [];
   for (;;) {
     const page = await api(`/incidents?offset=${items.length}&limit=50`);
@@ -71,6 +305,7 @@ async function allIncidents(force = false) {
   }
   items.sort((a, b) => String(b.payload.timestamp || "").localeCompare(String(a.payload.timestamp || "")));
   state.incidents = items;
+  updateCriticalAlert(items);
   return items;
 }
 async function jobArtifacts(jobId) {
@@ -266,6 +501,7 @@ async function renderIncidents() {
   draw();
 }
 
+
 async function renderIncident(id) {
   app.innerHTML = pageHead([["CloudRCA", "#/"], ["Incidents", "#/incidents"], ["Incident"]], "Incident") + loading();
   const incident = await api(`/incidents/${encodeURIComponent(id)}`);
@@ -275,6 +511,7 @@ async function renderIncident(id) {
   const components = [...new Set((p.affected_components || []).map((c) => c.component_id))];
   const title = report && components.length ? `Incident on ${components.slice(0, 3).join(", ")}` : summaryOf(p);
   const download = report ? `<button class="btn" data-download="json">Download JSON</button>${report.markdown ? '<button class="btn" data-download="md">Download Markdown</button>' : ""}` : "";
+  const replay = p.dataset_id ? '<button class="btn" id="replay">Replay analysis</button>' : "";
   const win = p.time_window || {};
   const impact = incidentImpact(p, data.events, win);
   const kv = [
@@ -291,31 +528,186 @@ async function renderIncident(id) {
     ["Layers affected", `<span class="mono">${impact.layersAffected}</span>`],
   ].map(([k, v]) => `<div><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
 
-  const tabs = [["cause", "Root cause and fixes"], ["agents", "How the agents worked"], ["timeline", "Timeline"], ["evidence", `Evidence (${data.events.length})`], ["findings", `Findings (${data.findings.length})`]];
-  const panels = {
-    cause: report ? `<div class="stack">
-        <div class="root"><div class="k">Probable root cause (hypothesis)</div><p>${esc(tidy(report.probable_root_cause))}</p></div>
-        ${(report.remediations || []).length ? `<div><h3 style="font-size:16px;margin:0 0 8px">Suggested fixes</h3><div class="table-wrap" style="border:1px solid var(--line);border-radius:8px"><table><thead><tr><th>Type</th><th>Action</th><th>Why</th></tr></thead><tbody>${report.remediations.map((f) => `<tr><td><span class="badge ${f.kind === "mitigate" ? "amber" : f.kind === "investigate" ? "" : "blue"}">${esc(titleCase(f.kind))}</span><div class="muted" style="font-size:12px;margin-top:4px">${esc(layerName(f.layer))}</div></td><td>${esc(tidy(f.action))}</td><td class="muted">${esc(tidy(f.rationale))}</td></tr>`).join("")}</tbody></table></div></div>` : ""}
+  const reviewId = incident.artifact_id || p.incident_id || id;
+  const review = loadReview(reviewId);
+  const alternatives = report?.alternative_hypotheses || [];
+  const renderCausePanel = () => {
+    if (!report) {
+      return `<div class="alert info">${ICON.info}<div><b>No root cause report for this incident.</b>${esc(tidy(p.uncertainty || "The analysis did not produce a report."))}</div></div>`;
+    }
+    const rootDecision = isReviewDecision(review.root) ? review.root : null;
+    return `<div class="stack">
+        <div class="review-summary" id="review-summary" aria-live="polite">${esc(reviewSummaryText(review, alternatives.length))}</div>
+        <div class="root" data-hypothesis="root">
+          <div class="hypothesis-head"><div class="k">Probable root cause (hypothesis)</div><span data-review-badge>${reviewBadgeHtml(rootDecision)}</span></div>
+          <p>${esc(tidy(report.probable_root_cause))}</p>
+          <div class="review-actions" role="group" aria-label="Review probable root cause">${reviewButtonsHtml("root", rootDecision, "probable root cause")}</div>
+        </div>
+        ${renderFixes()}
         <div class="grid cols-2"><div><h3 style="font-size:16px;margin:0 0 10px">How it happened</h3><ol class="chain">${(report.causal_chain || []).map((e) => `<li>${esc(tidy(e.summary))}</li>`).join("")}</ol></div>
-        <div class="stack">${(report.alternative_hypotheses || []).length ? `<div><h3 style="font-size:16px;margin:0 0 8px">Ruled less likely</h3><ul class="plain">${report.alternative_hypotheses.map((a) => `<li>${esc(tidy(a.summary))} <span class="muted">(${esc(titleCase(a.confidence?.level || "n/a"))})</span></li>`).join("")}</ul></div>` : ""}
-        ${report.uncertainty ? `<div class="alert warn">${ICON.warn}<div><b>What it could not check</b>${esc(tidy(report.uncertainty))}</div></div>` : ""}</div></div></div>`
-      : `<div class="alert info">${ICON.info}<div><b>No root cause report for this incident.</b>${esc(tidy(p.uncertainty || "The analysis did not produce a report."))}</div></div>`,
-    agents: walkthrough(incident, data),
-    timeline: (report?.timeline || p.timeline || []).length
-      ? `<div class="table-wrap" style="border:1px solid var(--line);border-radius:8px"><table><thead><tr><th>Time (UTC)</th><th>What happened</th></tr></thead><tbody>${[...(report?.timeline || p.timeline)].sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp))).map((t) => `<tr><td class="mono nowrap">${when(t.timestamp, false)}</td><td>${esc(tidy(t.summary))}</td></tr>`).join("")}</tbody></table></div>`
-      : '<div class="empty"><b>No timeline saved</b></div>',
-    evidence: data.events.length ? `<p class="muted" style="margin-top:0">The exact log lines and metrics behind this incident. Click a row to see the raw record.</p><div class="table-wrap" style="border:1px solid var(--line);border-radius:8px"><table><thead><tr><th>Time (UTC)</th><th>Layer</th><th>Severity</th><th>Message</th></tr></thead><tbody>${data.events.map((e) => `<tr><td class="mono nowrap">${when(e.payload.timestamp, false)}</td><td class="nowrap">${esc(layerName(e.payload.layer))}</td><td class="nowrap">${esc(titleCase(e.payload.severity))}</td><td><details class="row-details"><summary>${esc(e.payload.message || e.payload.event_id)}</summary><pre class="json">${esc(JSON.stringify(e.payload, null, 2))}</pre></details></td></tr>`).join("")}</tbody></table></div>` : '<div class="empty"><b>No evidence saved</b></div>',
-    findings: data.findings.length ? `<div class="stack">${data.findings.map((f) => { const d = f.payload.finding || {}; return `<div class="container" style="margin:0"><div class="container-head"><div><h2 style="font-size:16px">${esc(f.payload.specialist)} · ${esc(layerName(f.payload.layer))}: ${esc(titleCase(d.error_type || "finding"))}</h2><p>Confidence ${esc(confidence(d.confidence))}</p></div>${status(f.payload.severity === "critical" || f.payload.severity === "error" ? "bad" : "warn", titleCase(f.payload.severity || ""))}</div><div class="container-body"><ul class="plain">${(d.observations || []).map((o) => `<li>${esc(tidy(o.statement))}</li>`).join("")}</ul>${(d.symptoms || []).length ? `<p class="muted" style="margin:8px 0 0">Symptoms: ${esc(d.symptoms.join(", "))}</p>` : ""}</div></div>`; }).join("")}</div>` : '<div class="empty"><b>No specialist findings saved</b></div>',
+        <div class="stack">${alternatives.length ? `<div><h3 style="font-size:16px;margin:0 0 8px">Ruled less likely</h3><ul class="plain alt-hypotheses">${alternatives.map((a, index) => {
+          const key = `alt-${index}`;
+          const altDecision = isReviewDecision(review[key]) ? review[key] : null;
+          return `<li data-hypothesis="${key}"><div class="alt-hypothesis-row"><div class="alt-hypothesis-text"><span>${esc(tidy(a.summary))} <span class="muted">(${esc(titleCase(a.confidence?.level || "n/a"))})</span></span><span data-review-badge>${reviewBadgeHtml(altDecision)}</span></div><div class="review-actions" role="group" aria-label="Review alternative hypothesis ${index + 1}">${reviewButtonsHtml(key, altDecision, `alternative hypothesis ${index + 1}`)}</div></div></li>`;
+        }).join("")}</ul></div>` : ""}
+        ${report.uncertainty ? `<div class="alert warn">${ICON.warn}<div><b>What it could not check</b>${esc(tidy(report.uncertainty))}</div></div>` : ""}</div></div></div>`;
   };
-  app.innerHTML = pageHead([["CloudRCA", "#/"], ["Incidents", "#/incidents"], [title]], title, esc(summaryOf(p)), download) +
+
+  // Load previously saved review decisions for this incident.
+  const storageKey = `roottrace-fixes-${id}`;
+  let decisions = {};
+
+  try {
+    const saved = localStorage.getItem(storageKey);
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        decisions = Object.fromEntries(
+          Object.entries(parsed).filter(([, value]) =>
+            ["approved", "rejected"].includes(value)
+          )
+        );
+      }
+    }
+  } catch {
+    // If storage is unavailable or invalid, all fixes remain Pending.
+  }
+
+  // Generate stable keys from fix contents; distinguish identical duplicates.
+  const remediations = report?.remediations || [];
+  const occurrences = new Map();
+  const fixes = remediations.map((fix) => {
+    const signature = JSON.stringify([
+      fix.kind ?? "",
+      fix.layer ?? "",
+      fix.action ?? "",
+      fix.rationale ?? "",
+    ]);
+    const occurrence = occurrences.get(signature) || 0;
+    occurrences.set(signature, occurrence + 1);
+    return {
+      fix,
+      key: `${encodeURIComponent(signature)}-${occurrence}`,
+    };
+  });
+
+  const renderFixes = () => {
+    if (!fixes.length) return "";
+
+    const approvedCount = fixes.filter(({ key }) => decisions[key] === "approved").length;
+
+    const rows = fixes.map(({ fix, key }) => {
+      const decision = decisions[key] || "pending";
+      const badge = decision === "approved"
+        ? '<span class="badge blue">Approved</span>'
+        : decision === "rejected"
+          ? '<span class="badge red">Rejected</span>'
+          : '<span class="badge">Pending</span>';
+
+      return `<tr>
+        <td>
+          <span class="badge ${fix.kind === "mitigate" ? "amber" : fix.kind === "investigate" ? "" : "blue"}">${esc(titleCase(fix.kind))}</span>
+          <div class="muted" style="font-size:12px;margin-top:4px">${esc(layerName(fix.layer))}</div>
+        </td>
+        <td>${esc(tidy(fix.action))}</td>
+        <td class="muted">${esc(tidy(fix.rationale))}</td>
+        <td>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+            ${badge}
+            <button type="button" class="btn" data-fix-key="${esc(key)}" data-fix-decision="approved" aria-pressed="${decision === "approved"}">Approve</button>
+            <button type="button" class="btn" data-fix-key="${esc(key)}" data-fix-decision="rejected" aria-pressed="${decision === "rejected"}">Reject</button>
+          </div>
+        </td>
+      </tr>`;
+    }).join("");
+
+    return `<div>
+      <h3 style="font-size:16px;margin:0 0 8px">Suggested fixes</h3>
+      <p class="muted" id="fix-review-summary" aria-live="polite" style="margin:0 0 10px">
+        ${approvedCount} of ${fixes.length} fixes approved
+      </p>
+      <div class="table-wrap" style="border:1px solid var(--line);border-radius:8px">
+        <table>
+          <thead>
+            <tr><th>Type</th><th>Action</th><th>Why</th><th>Review decision</th></tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    </div>`;
+  };
+
+  const tabs = [["cause", "Root cause and fixes"], ["agents", "How the agents worked"], ["timeline", "Timeline"], ["evidence", `Evidence (${data.events.length})`], ["findings", `Findings (${data.findings.length})`]];
+
+  const panels = {
+    cause: renderCausePanel,
+    agents: () => walkthrough(incident, data),
+    timeline: () => ((report?.timeline || p.timeline || []).length
+      ? `<div class="table-wrap" style="border:1px solid var(--line);border-radius:8px"><table><thead><tr><th>Time (UTC)</th><th>What happened</th></tr></thead><tbody>${[...(report?.timeline || p.timeline)].sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp))).map((t) => `<tr><td class="mono nowrap">${when(t.timestamp, false)}</td><td>${esc(tidy(t.summary))}</td></tr>`).join("")}</tbody></table></div>`
+      : '<div class="empty"><b>No timeline saved</b></div>'),
+    evidence: () => (data.events.length ? `<p class="muted" style="margin-top:0">The exact log lines and metrics behind this incident. Click a row to see the raw record.</p><div class="table-wrap" style="border:1px solid var(--line);border-radius:8px"><table><thead><tr><th>Time (UTC)</th><th>Layer</th><th>Severity</th><th>Message</th></tr></thead><tbody>${data.events.map((e) => `<tr><td class="mono nowrap">${when(e.payload.timestamp, false)}</td><td class="nowrap">${esc(layerName(e.payload.layer))}</td><td class="nowrap">${esc(titleCase(e.payload.severity))}</td><td><details class="row-details"><summary>${esc(e.payload.message || e.payload.event_id)}</summary><pre class="json">${esc(JSON.stringify(e.payload, null, 2))}</pre></details></td></tr>`).join("")}</tbody></table></div>` : '<div class="empty"><b>No evidence saved</b></div>'),
+    findings: () => (data.findings.length ? `<div class="stack">${data.findings.map((f) => { const d = f.payload.finding || {}; return `<div class="container" style="margin:0"><div class="container-head"><div><h2 style="font-size:16px">${esc(f.payload.specialist)} · ${esc(layerName(f.payload.layer))}: ${esc(titleCase(d.error_type || "finding"))}</h2><p>Confidence ${esc(confidence(d.confidence))}</p></div>${status(f.payload.severity === "critical" || f.payload.severity === "error" ? "bad" : "warn", titleCase(f.payload.severity || ""))}</div><div class="container-body"><ul class="plain">${(d.observations || []).map((o) => `<li>${esc(tidy(o.statement))}</li>`).join("")}</ul>${(d.symptoms || []).length ? `<p class="muted" style="margin:8px 0 0">Symptoms: ${esc(d.symptoms.join(", "))}</p>` : ""}</div></div>`; }).join("")}</div>` : '<div class="empty"><b>No specialist findings saved</b></div>'),
+  };
+  app.innerHTML = pageHead([["CloudRCA", "#/"], ["Incidents", "#/incidents"], [title]], title, esc(summaryOf(p)), `${download}${replay}`) +
     container("Details", `<div class="kv">${kv}</div>`) +
     container("Severity & Business Impact", `<div class="kv">${impactKv}</div>`, { description: esc(impact.sentence) }) +
+    investigationEvaluation(incident, data, report) +
     incidentMap(p, report) +
-    `<section class="container"><div class="tabs" role="tablist">${tabs.map(([key, label], i) => `<button role="tab" data-tab="${key}" aria-selected="${i === 0}">${esc(label)}</button>`).join("")}</div><div class="tab-panel" id="panel">${panels.cause}</div></section>`;
+    `<section class="container"><div class="tabs" role="tablist">${tabs.map(([key, label], i) => `<button role="tab" data-tab="${key}" aria-selected="${i === 0}">${esc(label)}</button>`).join("")}</div><div class="tab-panel" id="panel">${panels.cause()}</div></section>`;
+  const panel = document.getElementById("panel");
+  panel.addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-review-key]");
+    if (!button || !report || button.disabled) return;
+    const { reviewKey, reviewDecision, reviewAction } = button.dataset;
+    if (!(reviewKey === "root" || /^alt-\d+$/.test(reviewKey))) return;
+    let nextDecision = null;
+    if (reviewAction === "clear") {
+      delete review[reviewKey];
+    } else if (isReviewDecision(reviewDecision)) {
+      review[reviewKey] = reviewDecision;
+      nextDecision = reviewDecision;
+    } else {
+      return;
+    }
+    saveReview(reviewId, review);
+    const item = panel.querySelector(`[data-hypothesis="${reviewKey}"]`);
+    if (item) {
+      const badgeSlot = item.querySelector("[data-review-badge]");
+      if (badgeSlot) badgeSlot.innerHTML = reviewBadgeHtml(nextDecision);
+      item.querySelectorAll("button[data-review-decision]").forEach((btn) => {
+        btn.setAttribute("aria-pressed", String(btn.dataset.reviewDecision === nextDecision));
+      });
+      const clearBtn = item.querySelector('button[data-review-action="clear"]');
+      if (clearBtn) {
+        const wasFocused = typeof document !== "undefined" && document.activeElement === clearBtn;
+        clearBtn.disabled = !nextDecision;
+        if (!nextDecision && wasFocused) {
+          item.querySelector('button[data-review-decision="accepted"]')?.focus();
+        }
+      }
+    }
+    const summaryEl = document.getElementById("review-summary");
+    if (summaryEl) summaryEl.textContent = reviewSummaryText(review, alternatives.length);
+  });
+  panel.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-fix-decision]");
+    if (!button || !panel.contains(button)) return;
+    const key = button.dataset.fixKey;
+    const decision = button.dataset.fixDecision;
+    if (!key || !["approved", "rejected"].includes(decision)) return;
+    decisions[key] = decision;
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(decisions));
+    } catch {
+      // Keep the current decision visible even if storage is unavailable.
+    }
+    panel.innerHTML = panels.cause();
+  });
   app.querySelectorAll("[data-tab]").forEach((button) => button.addEventListener("click", () => {
     app.querySelectorAll("[data-tab]").forEach((b) => b.setAttribute("aria-selected", String(b === button)));
-    document.getElementById("panel").innerHTML = panels[button.dataset.tab];
+    panel.innerHTML = panels[button.dataset.tab]();
   }));
+
   app.querySelectorAll("[data-download]").forEach((button) => button.addEventListener("click", () => {
     const json = button.dataset.download === "json";
     const blob = new Blob([json ? JSON.stringify(report, null, 2) : report.markdown], { type: json ? "application/json" : "text/markdown" });
@@ -323,18 +715,30 @@ async function renderIncident(id) {
     link.click();
     URL.revokeObjectURL(link.href);
   }));
+  document.getElementById("replay")?.addEventListener("click", async () => {
+    try {
+      const datasetId = p.dataset_id;
+      const job = await api(`/datasets/${encodeURIComponent(datasetId)}/analysis`, { method: "POST" });
+      state.analysis = { dataset: { dataset_id: datasetId, filename: "Replay of " + title, validation: {} }, job, started: Date.now() };
+      location.hash = "#/analyze";
+      poll();
+    } catch (error) { app.insertAdjacentHTML("beforeend", failure(error)); }
+  });
 }
+
 
 // ---------- analyze ----------
 function renderAnalyze() {
   const a = state.analysis;
+  const frozen = isAnalysisFrozen();
+  const freezeNotice = frozen ? '<div class="alert bad critical-freeze"><div><b>Frozen until the critical incident is acknowledged</b></div></div>' : "";
   const head = pageHead([["CloudRCA", "#/"], ["Run analysis"]], "Run analysis", "Upload logs and metrics, then let the agents find the root cause. A run usually takes 3 to 10 minutes.");
   if (!a) {
-    app.innerHTML = head + `<div class="grid cols-2">
-      ${container("Upload your logs", `<label class="drop" id="drop"><input id="file" type="file" accept=".json,.jsonl" hidden>
+    app.innerHTML = head + freezeNotice + `<div class="grid cols-2">
+      ${container("Upload your logs", `<label class="drop" id="drop"><input id="file" type="file" accept=".json,.jsonl" hidden ${frozen ? "disabled" : ""}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4M7.5 8.5 12 4l4.5 4.5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
         <b>Drop a JSON or JSONL file here, or click to choose one</b><span class="muted">For example the incident.jsonl the Splitwise collector writes.</span></label>`)}
-      ${container("Try the sample incident", `<p style="margin-top:0">A small made-up incident: a Redis database slowed down because its VM ran out of CPU. Good for a quick demo.</p><button class="btn primary" id="sample">Use the sample</button>`)}</div>`;
+      ${container("Try the sample incident", `<p style="margin-top:0">A small made-up incident: a Redis database slowed down because its VM ran out of CPU. Good for a quick demo.</p><button class="btn primary" id="sample" ${frozen ? "disabled" : ""}>Use the sample</button>`)}</div>`;
     const drop = document.getElementById("drop");
     const file = document.getElementById("file");
     file.addEventListener("change", () => file.files[0] && upload(file.files[0]));
@@ -355,22 +759,23 @@ function renderAnalyze() {
   const v = a.dataset.validation || {};
   let result = "";
   if (!job) {
-    result = `<button class="btn primary" id="start">Start analysis</button>`;
+    result = `<button class="btn primary" id="start" ${frozen ? "disabled" : ""}>Start analysis</button>`;
   } else if (["queued", "running"].includes(job.status)) {
     const seconds = Math.round((Date.now() - a.started) / 1000);
     result = `<span class="status info"><span class="spinner"></span>The agents are working… ${Math.floor(seconds / 60)}m ${seconds % 60}s</span>`;
   } else if (failed) {
-    result = `<div class="alert bad">${ICON.bad}<div><b>The analysis ${esc(job.status)}.</b>${esc(job.error || "")}</div></div><p><button class="btn" id="retry">Retry</button> <button class="btn-link" id="reset">Analyze another file</button></p>`;
+    result = `<div class="alert bad">${ICON.bad}<div><b>The analysis ${esc(job.status)}.</b>${esc(job.error || "")}</div></div><p><button class="btn" id="retry" ${frozen ? "disabled" : ""}>Retry</button> <button class="btn-link" id="reset">Analyze another file</button></p>`;
   } else {
     const link = a.incident ? `<a class="btn primary" href="#/incidents/${esc(a.incident)}">View root cause</a>` : '<a class="btn primary" href="#/incidents">View incidents</a>';
     result = `<div class="alert ok">${ICON.ok}<div><b>Analysis ${esc(job.status)}.</b>The results are ready.</div></div><p>${link} <button class="btn-link" id="reset">Analyze another file</button></p>`;
   }
-  app.innerHTML = head + container("Analysis", `${progress}<div class="kv" style="margin:18px 0">${[["File", esc(a.dataset.filename)], ["Records", esc(v.record_count ?? "—")], ["Format", esc(String(v.format || "—").toUpperCase())], ["Job", `<span class="mono">${esc(job ? job.job_id.slice(0, 8) : "not started")}</span>`]].map(([k, val]) => `<div><div class="k">${k}</div><div class="v">${val}</div></div>`).join("")}</div>${result}`);
+  app.innerHTML = head + freezeNotice + container("Analysis", `${progress}<div class="kv" style="margin:18px 0">${[["File", esc(a.dataset.filename)], ["Records", esc(v.record_count ?? "—")], ["Format", esc(String(v.format || "—").toUpperCase())], ["Job", `<span class="mono">${esc(job ? job.job_id.slice(0, 8) : "not started")}</span>`]].map(([k, val]) => `<div><div class="k">${k}</div><div class="v">${val}</div></div>`).join("")}</div>${result}`);
   document.getElementById("start")?.addEventListener("click", start);
   document.getElementById("retry")?.addEventListener("click", retry);
   document.getElementById("reset")?.addEventListener("click", () => { state.analysis = null; renderAnalyze(); });
 }
 async function upload(file) {
+  if (isAnalysisFrozen()) return;
   const body = new FormData();
   body.append("file", file, file.name);
   try {
@@ -381,6 +786,7 @@ async function upload(file) {
   }
 }
 async function start() {
+  if (isAnalysisFrozen()) return;
   try {
     state.analysis.job = await api(`/datasets/${state.analysis.dataset.dataset_id}/analysis`, { method: "POST" });
     state.analysis.started = Date.now();
@@ -388,6 +794,7 @@ async function start() {
   } catch (error) { app.insertAdjacentHTML("beforeend", failure(error)); }
 }
 async function retry() {
+  if (isAnalysisFrozen()) return;
   state.analysis.job = await api(`/analysis-jobs/${state.analysis.job.job_id}/retry`, { method: "POST" });
   state.analysis.started = Date.now();
   poll();
@@ -404,6 +811,7 @@ function poll() {
       const incidents = artifacts.filter((x) => x.kind === "incident");
       a.incident = (incidents.find((x) => x.payload.analysis_outcome === "rca_reported") || incidents[0] || {}).artifact_id;
       state.incidents = null;
+      allIncidents().catch(() => {});
     }
     if (location.hash.startsWith("#/analyze")) renderAnalyze();
   };
@@ -428,6 +836,7 @@ async function route() {
   const hash = location.hash || "#/";
   const [, section, id] = hash.split("/");
   document.querySelectorAll("[data-nav]").forEach((link) => link.classList.toggle("active", link.dataset.nav === (section || "dashboard")));
+  if (section === "analyze" || section === "how" || (section === "incidents" && id)) allIncidents().catch(() => {});
   try {
     if (section === "incidents" && id) await renderIncident(decodeURIComponent(id));
     else if (section === "incidents") await renderIncidents();
@@ -437,11 +846,24 @@ async function route() {
   } catch (error) {
     app.innerHTML = failure(error);
   }
+  updateCriticalAlert();
   app.focus({ preventScroll: true });
 }
 app.addEventListener("click", (event) => {
   const row = event.target.closest("tr[data-href]");
   if (row && !event.target.closest("a, button, summary")) location.hash = row.dataset.href;
+});
+document.getElementById("critical-alert").addEventListener("click", (event) => {
+  const acknowledge = event.target.closest("[data-acknowledge]");
+  if (acknowledge) acknowledgeCriticalIncident(acknowledge.dataset.acknowledge);
+});
+document.addEventListener("click", () => {
+  if (!state.criticalIncident || state.buzzerPlayed) return;
+  state.buzzerPlayed = true;
+  playCriticalBeep();
+}, true);
+document.addEventListener("click", (event) => {
+  if (isAnalysisFrozen() && event.target.closest('a[href="#/analyze"]')) event.preventDefault();
 });
 async function checkBackend() {
   const badge = document.getElementById("backend-status");

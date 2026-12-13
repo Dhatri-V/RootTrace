@@ -62,7 +62,7 @@ set -a; source .env; set +a
 .venv/bin/cloudrca-api
 ```
 
-Analysis calls the configured Qwen specialists and the main-RCA model through JCode. The default main-RCA model is a free OpenRouter model (`OPENROUTER_API_KEY` in `.env`); Z.AI GLM-5.3 remains an optional alternative in `.env.example`. If the JCode binary, provider settings, or provider key are missing, the job finishes as `failed` with an error naming the missing setting; normalized events and candidate incidents are still stored for inspection.
+Analysis calls the A1/A2/A3 Qwen specialists and the main-RCA agent through JCode. Main RCA uses Google's Gemini 3.8 Flash via `https://generativelanguage.googleapis.com/v1beta/openai/`; set `GEMINI_API_KEY` in your gitignored `.env` and keep `CLOUDRCA_GLM_API_KEY_ENV=GEMINI_API_KEY`. The Qwen specialists remain configured separately with `CLOUDRCA_QWEN_*`. Provider timeouts and temporary errors, including HTTP 429 and 5xx responses, are retried up to the configured retry limit with bounded exponential backoff. Missing credentials and provider authentication failures finish as `failed` with a clear configuration error; normalized events and candidate incidents are still stored for inspection.
 
 Open the browser console at `http://localhost:8000/ui/` (the API serves it; light and dark themes). It has a dashboard with an incident map, an incidents list, each incident's root cause, fixes, agent walkthrough, timeline and evidence, and a **Run analysis** page with an upload box and a sample incident.
 
