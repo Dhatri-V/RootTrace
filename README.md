@@ -4,6 +4,60 @@
 
 Built by team **RootTrace** for **CODERED'26** (BMS Institute of Technology and Management), Niveus Solutions track, problem statement 2.
 
+## Quick start
+
+**Prerequisites:** Python 3.12 (`>=3.12,<3.13`) and `uv`.
+
+1. **Create a `.venv`, install `uv`, and sync dependencies:**
+
+   **Windows (PowerShell):**
+   ```powershell
+   py -3.12 -m venv .venv
+   .\.venv\Scripts\python.exe -m pip install uv
+   .\.venv\Scripts\uv.exe sync --extra dev
+   Copy-Item .env.example .env
+   ```
+
+   **Linux / macOS:**
+   ```bash
+   python3.12 -m venv .venv
+   .venv/bin/python -m pip install uv
+   .venv/bin/uv sync --extra dev
+   cp .env.example .env
+   ```
+
+2. **Load `.env` into your shell (optional for starting the UI, required for full AI RCA):**
+   The application reads settings from the process environment and does **not** automatically load `.env`. Load `.env` into each terminal before starting `cloudrca-api` if you want those settings active:
+
+   **Windows (PowerShell):**
+   ```powershell
+   Get-Content .env | Where-Object { $_ -and -not $_.StartsWith('#') } | ForEach-Object {
+     $name, $value = $_ -split '=', 2
+     Set-Item -Path "Env:$($name.Trim())" -Value $value.Trim()
+   }
+   ```
+
+   **Linux / macOS:**
+   ```bash
+   set -a; source .env; set +a
+   ```
+
+3. **Start the API and open the web console:**
+
+   **Windows (PowerShell):**
+   ```powershell
+   .\.venv\Scripts\cloudrca-api.exe
+   ```
+
+   **Linux / macOS:**
+   ```bash
+   .venv/bin/cloudrca-api
+   ```
+
+   Open `http://127.0.0.1:8000/ui/` (or `http://localhost:8000/ui/`).
+
+   > **API/console vs. full AI-powered RCA:** Starting `cloudrca-api` and browsing the web console works without AI provider credentials. However, executing **full AI-powered RCA** (including on the bundled sample incident) requires **JCode**, a configured **Qwen specialist endpoint**, and a configured **OpenAI-compatible main-RCA endpoint** (`CLOUDRCA_GLM_*`, defaulting to OpenRouter in `.env.example`) with valid credentials in the process environment. Without them, analysis jobs finish as `failed` with an error naming the missing setting.
+
 ## What it does
 
 ```text
@@ -13,79 +67,125 @@ uploaded JSON / JSONL logs
   -> orchestration and incident grouping
   -> temporal, topology, and cross-layer correlation
   -> main RCA reasoning and report
-  -> FastAPI persistence/query API and Streamlit dashboard
+  -> FastAPI persistence/query API and web console / Streamlit dashboard
 ```
 
-Specialist observations, hypotheses, components, time ranges, and evidence are validated before they can become part of an incident or report. The dashboard reuses the ingestion/analysis and incident-query APIs; it does not replace or duplicate the backend workflow.
+Specialist observations, hypotheses, components, time ranges, and evidence are validated before they can become part of an incident or report. Both the built-in web console and the optional Streamlit dashboard reuse the ingestion/analysis and incident-query APIs; they do not replace or duplicate the backend workflow.
+
+## Features
+
+- **Log and metric ingestion:** Accepts AIOps2025-shaped JSON or JSONL uploads (up to 10 MiB), normalizes records, deduplicates entries, and reports accepted/rejected counts.
+- **Layer routing and incident grouping:** Routes events across `application`, `database`, `vm_guest_os`, and `host_hypervisor` layers (`config/routing/aiops2025.yaml`), detects anomaly signals, and groups related events into candidate incidents.
+- **Layer-isolated specialist agents (`A1`, `A2`, `A3`):** Runs Database (`A1`), VM (`A2`), and Hypervisor (`A3`) specialists over JCode using a Qwen-compatible endpoint, each restricted to its own layer's evidence.
+- **Cross-layer correlation:** Links events across layers by time order, topology, and shared components into a correlation graph.
+- **Evidence-grounded main RCA and reporting:** Synthesizes probable root cause, causal chain, alternative hypotheses, uncertainty, and remediations via JCode and the configured GLM/OpenAI-compatible main-RCA endpoint, validating schema compliance, acyclic causal chains, and that all cited evidence IDs exist in the supplied incident context and source events.
+- **Durable FastAPI backend and built-in web console:** Persists jobs, uploads, events, findings, incidents, graphs, and reports in SQLite (`CLOUDRCA_API_DATABASE`, default `data/cloudrca.sqlite3`), exposes `/healthz`, `/readyz`, and `/api/v1/*` endpoints, and serves a light/dark web console at `/ui/` with an incident map, agent walkthrough, evidence viewer, and JSON/Markdown report downloads (alongside an optional Streamlit dashboard).
+- **Offline validation and evaluation tooling:** Includes deterministic pytest/Ruff/mypy checks, dataset profiling (`cloudrca-profile`), knowledge corpus CLI (`cloudrca-knowledge-refresh`), and an evaluation coverage scorecard (`scripts/run_evaluation.py`).
+
+## Screenshots
+
+### Dashboard
+
+![RootTrace Dashboard showing incident metrics, incident map, latest root cause, and suggested fixes](docs/images/dashboard.jpg)
+
+### Run analysis
+
+![RootTrace Run analysis page with log upload dropzone and sample incident trigger](docs/images/run-analysis.png)
+
+### Incident detail
+
+![RootTrace Incident detail page showing root cause summary, Severity & Business Impact, and Investigation Quality Evaluation](docs/images/incident-detail.jpg)
+
+*Captured from an integrated build showing the **Severity & Business Impact** panel alongside the root cause details and **Investigation Quality Evaluation**.*
 
 ## Technology stack
 
 - Python 3.12
 - FastAPI and Pydantic v2 for the local backend API and contracts
 - SQLite for the local persistence implementation, with the selected retrieval/storage interfaces
-- Qwen-compatible specialist runtime for A1/A2/A3 and the configured main RCA-model integration
+- JCode CLI with a Qwen-compatible specialist runtime (`A1`/`A2`/`A3`) and a GLM/OpenAI-compatible main-RCA integration
 - Python RAG/retrieval, orchestration, incident grouping, and cross-layer correlation components
-- Streamlit and Plotly for the local dashboard and visualizations
+- Built-in HTML/CSS/JS web console (`/ui/`), plus Streamlit and Plotly for the optional local dashboard
 - pytest, Ruff, and mypy for validation
 
 The active application and CI are Python-only. Running the project does **not** require Docker, containers, Docker Compose, React, Node.js, Vite, or TypeScript. The historical `frontend/` source and older decision records are retained as project history, but are not part of the supported local runtime.
 
 ## Input data
 
-Use the dashboard to upload AIOps2025-shaped JSON or JSONL log/metric records (up to 10 MiB). Records the normalizer does not recognize are counted as rejected and reported in the job summary. Logs/datasets are uploaded to this system; there is no live AWS or CloudWatch ingestion. Keep credentials, production logs, and personally identifiable data out of the repository.
+Use the web console (or API) to upload AIOps2025-shaped JSON or JSONL log/metric records (up to 10 MiB). Records the normalizer does not recognize are counted as rejected and reported in the job summary. Logs/datasets are uploaded to this system; there is no live AWS or CloudWatch ingestion. Keep credentials, production logs, and personally identifiable data out of the repository.
 
 The committed fixtures are sanitized, reduced examples for deterministic tests. Dataset provenance and compatibility notes are in [docs/dataset-validation](docs/dataset-validation).
 
 ## Local installation
 
-From a clean checkout, create and populate a project-local Python environment:
+See `## Quick start` above to create the `.venv` with Python 3.12 and `uv`, sync dependencies (`--extra dev`), and copy `.env.example` to `.env`.
 
-```bash
-python3.12 -m venv .venv
-.venv/bin/python -m pip install uv
-.venv/bin/uv sync --extra dev
-cp .env.example .env
-```
+### Environment configuration and AI runtime requirements
 
-Configure `.env` for the services you intend to use, then export it in each terminal before starting the API (`set -a; source .env; set +a`); the application reads the process environment and does not load `.env` itself. Do not commit it. At minimum, keep the local API/database settings suitable for your machine. Configure Qwen and main-RCA provider credentials and endpoints only when you intend to run a workflow that calls those providers; the repository does not supply credentials or make live provider claims.
+The application reads configuration from the process environment and does **not** automatically load `.env`. Load `.env` into your shell before starting `cloudrca-api` when running AI-backed analysis, and never commit `.env` or credentials.
 
-See [.env.example](.env.example) for the available setting names and [docs/development.md](docs/development.md) for the concise developer setup.
+To start the API and view the web console, no AI credentials are needed. To execute **full AI-powered RCA** on uploaded data or the bundled sample, the process environment must provide:
+
+1. **Core paths and profile:** `CLOUDRCA_PROFILE` (`development`, `test`, or `demo`), `CLOUDRCA_DATA_DIR`, and `CLOUDRCA_KNOWLEDGE_DIR`.
+2. **JCode CLI:** `CLOUDRCA_JCODE_BINARY` (default `jcode`), installed and reachable on `PATH` (or set to its executable path).
+3. **Qwen specialist endpoint:** `CLOUDRCA_QWEN_PROVIDER_PROFILE`, `CLOUDRCA_QWEN_BASE_URL` (for example `http://localhost:11434/v1` for local Ollama), and `CLOUDRCA_QWEN_MODEL` (plus `CLOUDRCA_QWEN_API_KEY_ENV` and its key if using a remote endpoint).
+4. **Main-RCA endpoint and credentials (`CLOUDRCA_GLM_*`):** `CLOUDRCA_GLM_PROVIDER_PROFILE`, `CLOUDRCA_GLM_BASE_URL`, `CLOUDRCA_GLM_MODEL`, `CLOUDRCA_GLM_API_KEY_ENV`, and the referenced API key variable (`.env.example` notes that `CLOUDRCA_GLM_*` names are historical and any OpenAI-compatible provider works; it defaults to a free OpenRouter model with `OPENROUTER_API_KEY`, with Z.AI `glm-5.3` and `ZHIPU_API_KEY` as a commented alternative).
+
+See [.env.example](.env.example) for all available setting names and [docs/development.md](docs/development.md) for the concise developer setup.
 
 ## Run the local demo
 
-Use two terminals from the repository root.
+In Terminal 1 from the repository root, load `.env` using the shell command in `## Quick start` (if running AI analysis) and start the API:
 
-Terminal 1 starts the API, which runs the RCA pipeline for each analysis job:
+**Windows (PowerShell):**
+```powershell
+.\.venv\Scripts\cloudrca-api.exe
+```
 
+**Linux / macOS:**
 ```bash
-set -a; source .env; set +a
 .venv/bin/cloudrca-api
 ```
 
-Analysis calls the configured Qwen specialists and the main-RCA model through JCode. The default main-RCA model is a free OpenRouter model (`OPENROUTER_API_KEY` in `.env`); Z.AI GLM-5.3 remains an optional alternative in `.env.example`. If the JCode binary, provider settings, or provider key are missing, the job finishes as `failed` with an error naming the missing setting; normalized events and candidate incidents are still stored for inspection.
+If the JCode binary, Qwen specialist settings, or main-RCA (`CLOUDRCA_GLM_*`) settings/credentials are missing, the API still starts and serves the console, but submitted analysis jobs finish as `failed` with an error naming the missing setting (normalized events and candidate incidents from earlier stages may still be stored for inspection).
 
-Open the browser console at `http://localhost:8000/ui/` (the API serves it; light and dark themes). It has a dashboard with an incident map, an incidents list, each incident's root cause, fixes, agent walkthrough, timeline and evidence, and a **Run analysis** page with an upload box and a sample incident.
+Open the built-in browser console at `http://127.0.0.1:8000/ui/` (light and dark themes). It provides a **Dashboard** with an incident map, an **Incidents** list, each incident's root cause, fixes, agent walkthrough, timeline, and evidence, and a **Run analysis** page with log upload and a bundled sample incident.
 
 Optionally, Terminal 2 starts the older Streamlit dashboard:
 
+**Windows (PowerShell):**
+```powershell
+.\.venv\Scripts\streamlit.exe run streamlit_app.py
+```
+
+**Linux / macOS:**
 ```bash
 .venv/bin/streamlit run streamlit_app.py
 ```
 
-Open the local URL printed by Streamlit (normally `http://localhost:8501`). The dashboard connects to `http://localhost:8000` by default; set `CLOUDRCA_BACKEND_URL` in `.env` if the API is elsewhere.
+Open the local URL printed by Streamlit (normally `http://localhost:8501`). The dashboard connects to `http://127.0.0.1:8000` by default; set `CLOUDRCA_BACKEND_URL` in `.env` if the API is elsewhere.
 
 ### Short walkthrough
 
-1. Open the **Upload and analysis** page and upload a JSON or JSONL fixture/dataset.
-2. Submit it for analysis, then use the job status controls to follow, retry, or cancel the job. When it finishes, the page lists the job's event counts and incidents with their analysis outcomes.
-3. Open an incident from the job results or **Incidents**, then **Evidence** to inspect that incident's findings, cited events, timeline, and RCA report. Incidents where specialists found no anomaly are labeled *insufficient evidence* and have no report.
-4. Open the report view to review the RCA narrative and export it where offered.
+1. Open **Run analysis** in the web console navigation.
+2. Either drop or choose a JSON/JSONL file under **Upload your logs**, or click **Use the sample** under **Try the sample incident** to load the bundled `redis_vm_cpu_incident.jsonl` fixture. (The bundled sample does not produce a complete RCA report without the required JCode, Qwen specialist, and GLM main-RCA runtime configured.)
+3. Click **Start analysis** and follow the progress stages (`Uploaded` → `Queued` → `Analyzing` → `Report ready`). If a job fails, use **Retry** or **Analyze another file**.
+4. When analysis finishes, click **View root cause** (or open **Incidents**) to inspect the **Incident map**, **Root cause and fixes**, **How the agents worked**, **Timeline**, **Evidence**, and **Findings** tabs. Use **Download JSON** or **Download Markdown** to export the report where available. Incidents where specialists found no anomaly are marked *Not enough evidence* (`insufficient_evidence`) and have no report.
 5. Treat observations as directly evidenced and hypotheses as explicitly labeled inferences.
 
 ## Tests and evaluation
 
 Run the full local validation suite:
 
+**Windows (PowerShell):**
+```powershell
+.\.venv\Scripts\uv.exe run pytest
+.\.venv\Scripts\uv.exe run ruff check backend src scripts tests streamlit_app.py
+.\.venv\Scripts\uv.exe run mypy backend/src src
+git diff --check
+```
+
+**Linux / macOS:**
 ```bash
 .venv/bin/uv run pytest
 .venv/bin/uv run ruff check backend src scripts tests streamlit_app.py
@@ -95,6 +195,12 @@ git diff --check
 
 Run the deterministic evaluation coverage scorecard with:
 
+**Windows (PowerShell):**
+```powershell
+.\.venv\Scripts\uv.exe run python scripts/run_evaluation.py
+```
+
+**Linux / macOS:**
 ```bash
 .venv/bin/uv run python scripts/run_evaluation.py
 ```
@@ -110,6 +216,34 @@ The scorecard reports which pipeline stages have deterministic fixture coverage.
 - The repository currently has no end-to-end labeled RCA ground truth, so it makes no accuracy, precision, recall, or F1 claim.
 - The local persistence/runtime configuration is intended for demonstration and development; assess operational persistence, provider reliability, security, and scaling before production use.
 - Evidence-backed output reduces unsupported claims, but reported hypotheses remain hypotheses rather than confirmed facts.
+
+## Team
+
+> **Note:** Items referencing issue numbers (`#20`–`#28`) represent team feature work and branches outside the current `main` baseline (`879a471`), which uses the `CLOUDRCA_GLM_*` OpenAI-compatible main-RCA runtime documented above.
+
+### 1. Dhatri V — Core Platform & Repository Owner
+- Built the multi-agent RCA pipeline, including data ingestion, normalization, layer routing, and incident grouping.
+- Implemented the A1, A2, and A3 specialist agents and the main RCA agent with evidence validation.
+- Developed the browser-based console.
+- Managed repository setup, continuous integration (CI), branch protection, and integration of team members' pull requests.
+
+### 2. Abhishek Adiga TR — Team Lead
+- Integrated Google Gemini into the main RCA agent with retry mechanisms and error handling (#26).
+- Developed an evaluation framework against a Gemini baseline using known-fault scenarios (#28).
+- Implemented incident replay functionality (#23).
+- Implemented critical incident alerts with an analysis freeze mechanism (#25).
+
+### 3. Sumedha K H — Human-in-the-Loop Features
+- Implemented acceptance and rejection of root cause hypotheses (#21).
+- Developed the investigation quality scoring mechanism (#22).
+- Implemented individual approval and rejection of recommended fixes (#24).
+- Surfaced engineer review decisions for each incident alongside AI-generated conclusions.
+- Developed fault scenarios using a microservices demonstration application (#20).
+
+### 4. Nidhi P C — Impact Analysis & Documentation
+- Implemented incident severity assessment and business impact analysis (#27).
+- Prepared the README and project setup guide (#4).
+- Documented application features and demonstration procedures.
 
 ## Credits
 
