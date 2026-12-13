@@ -1,9 +1,16 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
-from cloudrca_backend.api import create_app
+from cloudrca_backend.api import JobRepository, create_app
+from cloudrca_backend.pipeline import RcaPipeline
+from cloudrca_backend.routing import load_routing_config
 from fastapi.testclient import TestClient
+
+ROOT = Path(__file__).resolve().parents[2]
+ROUTING_PATH = ROOT / "config" / "routing" / "aiops2025.yaml"
+SAMPLE_PATH = ROOT / "backend" / "src" / "cloudrca_backend" / "web" / "sample.jsonl"
 
 
 def test_api_serves_the_browser_console(tmp_path: Path) -> None:
@@ -17,3 +24,45 @@ def test_api_serves_the_browser_console(tmp_path: Path) -> None:
         response = client.get(f"/ui/{asset}")
         assert response.status_code == 200 and marker in response.text
     assert client.get("/healthz").json() == {"status": "ok"}
+
+
+def test_browser_console_includes_severity_and_business_impact_summary(tmp_path: Path) -> None:
+    client = TestClient(create_app(tmp_path / "jobs.sqlite3"))
+    js = client.get("/ui/app.js").text
+    for marker in (
+        "function incidentImpact(",
+        "Severity & Business Impact",
+        "Impact level",
+        "Layers affected",
+        "badge red",
+        "badge amber",
+    ):
+        assert marker in js
+
+
+def test_sample_incident_provides_fields_for_severity_and_impact(
+    tmp_path: Path, scripted_jcode: Any, agents_for: Any
+) -> None:
+    database = tmp_path / "jobs.sqlite3"
+    repository = JobRepository(database)
+    runner = RcaPipeline(repository.dataset_content, lambda: agents_for(scripted_jcode()), load_routing_config(ROUTING_PATH))
+    client = TestClient(create_app(database, runner))
+
+    dataset = client.post("/api/v1/datasets", files={"file": ("sample.jsonl", SAMPLE_PATH.read_bytes(), "application/json")}).json()
+    queued = client.post(f"/api/v1/datasets/{dataset['dataset_id']}/analysis").json()
+    job = client.get(f"/api/v1/analysis-jobs/{queued['job_id']}").json()
+    assert job["status"] == "completed"
+
+    incidents = client.get("/api/v1/incidents").json()["items"]
+    assert len(incidents) == 1
+    detail = client.get(f"/api/v1/incidents/{incidents[0]['artifact_id']}").json()
+    payload = detail["payload"]
+    assert sorted(payload["affected_layers"]) == ["database", "vm_guest_os"]
+    assert payload["time_window"]["start"] and payload["time_window"]["end"]
+
+    artifacts = client.get(f"/api/v1/analysis-jobs/{job['job_id']}/artifacts").json()
+    event_ids = set(payload["event_ids"])
+    scoped_events = [a for a in artifacts if a["kind"] == "event" and a["payload"]["event_id"] in event_ids]
+    error_or_critical = [e for e in scoped_events if str(e["payload"]["severity"]).lower() in {"error", "critical"}]
+    assert len(scoped_events) == 8
+    assert len(error_or_critical) == 2
