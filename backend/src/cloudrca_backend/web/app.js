@@ -1,5 +1,5 @@
 "use strict";
-// CloudRCA console: a small single-page app over the CloudRCA REST API (same origin).
+// RootTrace console: a small single-page app over the RootTrace REST API (same origin).
 
 const API = "/api/v1";
 const app = document.getElementById("app");
@@ -333,7 +333,7 @@ function pageHead(crumbs, title, description = "", actions = "") {
   return `<div class="crumbs">${trail}</div><div class="page-head"><div><h1>${esc(title)}</h1>${description ? `<p>${description}</p>` : ""}</div><div class="actions">${actions}</div></div>`;
 }
 const loading = () => `<div class="container"><div class="empty"><span class="status info"><span class="spinner"></span>Loading…</span></div></div>`;
-const failure = (error) => `<div class="alert bad">${ICON.bad}<div><b>Could not load data from the CloudRCA API.</b>${esc(error.message || error)}</div></div>`;
+const failure = (error) => `<div class="alert bad">${ICON.bad}<div><b>Could not load data from the RootTrace API.</b>${esc(error.message || error)}</div></div>`;
 
 // ---------- incident map ----------
 const MAP_ICON = {
@@ -454,7 +454,7 @@ function incidentTable(items, { limit } = {}) {
 }
 
 async function renderDashboard() {
-  app.innerHTML = pageHead([["CloudRCA", "#/"], ["Dashboard"]], "Dashboard", "Incidents CloudRCA has analyzed and the latest root cause it found.",
+  app.innerHTML = pageHead([["RootTrace", "#/"], ["Dashboard"]], "Dashboard", "Incidents RootTrace has analyzed and the latest root cause it found.",
     '<a class="btn primary" href="#/analyze">Run analysis</a>') + loading();
   const items = await allIncidents(true);
   const found = items.filter((i) => i.payload.analysis_outcome === "rca_reported");
@@ -473,14 +473,14 @@ async function renderDashboard() {
         { description: `${esc(when(latest.payload.timestamp))} UTC`, actions: `<a class="btn" href="#/incidents/${esc(latest.artifact_id)}">View details</a>` });
     }
   }
-  app.innerHTML = pageHead([["CloudRCA", "#/"], ["Dashboard"]], "Dashboard", "Incidents CloudRCA has analyzed and the latest root cause it found.",
+  app.innerHTML = pageHead([["RootTrace", "#/"], ["Dashboard"]], "Dashboard", "Incidents RootTrace has analyzed and the latest root cause it found.",
     '<a class="btn primary" href="#/analyze">Run analysis</a>') +
     `<div class="grid cols-4" style="margin-bottom:20px">${metric("Incidents", items.length, "All analyzed incidents")}${metric("Root cause found", found.length, "With an evidence-backed report")}${metric("Analysis failed", failed.length, "Retry from Run analysis")}${metric("Latest incident", items.length ? when(items[0].payload.timestamp) : "None", "UTC", true)}</div>` +
     spotlight + container("Recent incidents", incidentTable(items, { limit: 8 }), { counter: items.length, flush: true, actions: '<a class="btn" href="#/incidents">View all</a>' });
 }
 
 async function renderIncidents() {
-  const head = pageHead([["CloudRCA", "#/"], ["Incidents"]], "Incidents", "Every incident CloudRCA has grouped from your logs and metrics.");
+  const head = pageHead([["RootTrace", "#/"], ["Incidents"]], "Incidents", "Every incident RootTrace has grouped from your logs and metrics.");
   app.innerHTML = head + loading();
   const items = await allIncidents(true);
   const options = (values, label) => `<option value="">${label}</option>` + values.map(([v, t]) => `<option value="${v}">${esc(t)}</option>`).join("");
@@ -503,7 +503,7 @@ async function renderIncidents() {
 
 
 async function renderIncident(id) {
-  app.innerHTML = pageHead([["CloudRCA", "#/"], ["Incidents", "#/incidents"], ["Incident"]], "Incident") + loading();
+  app.innerHTML = pageHead([["RootTrace", "#/"], ["Incidents", "#/incidents"], ["Incident"]], "Incident") + loading();
   const incident = await api(`/incidents/${encodeURIComponent(id)}`);
   const data = scoped(incident, await jobArtifacts(incident.job_id));
   const p = incident.payload;
@@ -648,7 +648,7 @@ async function renderIncident(id) {
     evidence: () => (data.events.length ? `<p class="muted" style="margin-top:0">The exact log lines and metrics behind this incident. Click a row to see the raw record.</p><div class="table-wrap" style="border:1px solid var(--line);border-radius:8px"><table><thead><tr><th>Time (UTC)</th><th>Layer</th><th>Severity</th><th>Message</th></tr></thead><tbody>${data.events.map((e) => `<tr><td class="mono nowrap">${when(e.payload.timestamp, false)}</td><td class="nowrap">${esc(layerName(e.payload.layer))}</td><td class="nowrap">${esc(titleCase(e.payload.severity))}</td><td><details class="row-details"><summary>${esc(e.payload.message || e.payload.event_id)}</summary><pre class="json">${esc(JSON.stringify(e.payload, null, 2))}</pre></details></td></tr>`).join("")}</tbody></table></div>` : '<div class="empty"><b>No evidence saved</b></div>'),
     findings: () => (data.findings.length ? `<div class="stack">${data.findings.map((f) => { const d = f.payload.finding || {}; return `<div class="container" style="margin:0"><div class="container-head"><div><h2 style="font-size:16px">${esc(f.payload.specialist)} · ${esc(layerName(f.payload.layer))}: ${esc(titleCase(d.error_type || "finding"))}</h2><p>Confidence ${esc(confidence(d.confidence))}</p></div>${status(f.payload.severity === "critical" || f.payload.severity === "error" ? "bad" : "warn", titleCase(f.payload.severity || ""))}</div><div class="container-body"><ul class="plain">${(d.observations || []).map((o) => `<li>${esc(tidy(o.statement))}</li>`).join("")}</ul>${(d.symptoms || []).length ? `<p class="muted" style="margin:8px 0 0">Symptoms: ${esc(d.symptoms.join(", "))}</p>` : ""}</div></div>`; }).join("")}</div>` : '<div class="empty"><b>No specialist findings saved</b></div>'),
   };
-  app.innerHTML = pageHead([["CloudRCA", "#/"], ["Incidents", "#/incidents"], [title]], title, esc(summaryOf(p)), `${download}${replay}`) +
+  app.innerHTML = pageHead([["RootTrace", "#/"], ["Incidents", "#/incidents"], [title]], title, esc(summaryOf(p)), `${download}${replay}`) +
     container("Details", `<div class="kv">${kv}</div>`) +
     container("Severity & Business Impact", `<div class="kv">${impactKv}</div>`, { description: esc(impact.sentence) }) +
     investigationEvaluation(incident, data, report) +
@@ -732,7 +732,7 @@ function renderAnalyze() {
   const a = state.analysis;
   const frozen = isAnalysisFrozen();
   const freezeNotice = frozen ? '<div class="alert bad critical-freeze"><div><b>Frozen until the critical incident is acknowledged</b></div></div>' : "";
-  const head = pageHead([["CloudRCA", "#/"], ["Run analysis"]], "Run analysis", "Upload logs and metrics, then let the agents find the root cause. A run usually takes 3 to 10 minutes.");
+  const head = pageHead([["RootTrace", "#/"], ["Run analysis"]], "Run analysis", "Upload logs and metrics, then let the agents find the root cause. A run usually takes 3 to 10 minutes.");
   if (!a) {
     app.innerHTML = head + freezeNotice + `<div class="grid cols-2">
       ${container("Upload your logs", `<label class="drop" id="drop"><input id="file" type="file" accept=".json,.jsonl" hidden ${frozen ? "disabled" : ""}>
@@ -825,7 +825,7 @@ function renderHow() {
     ["Specialist agents", "A database agent and a VM agent each read only their layer's evidence."],
     ["Correlate", "Link events across layers by time order, topology and shared components."],
     ["Report and verify", "The main agent names the root cause and fixes; code rejects any claim without a real log line."]];
-  app.innerHTML = pageHead([["CloudRCA", "#/"], ["How it works"]], "How it works", "From raw logs to a verified root cause in five steps.") +
+  app.innerHTML = pageHead([["RootTrace", "#/"], ["How it works"]], "How it works", "From raw logs to a verified root cause in five steps.") +
     container("Pipeline", `<div class="how-steps">${steps.map(([t, d], i) => `<div><span class="badge">Step ${i + 1}</span><b style="margin-top:6px">${t}</b><span>${d}</span></div>`).join("")}</div>`) +
     container("What is AI and what is code", `<div class="grid cols-2"><div><h3 style="font-size:15px;margin:0 0 6px">Plain code</h3><ul class="plain"><li>Collecting logs and metrics</li><li>Normalizing and removing duplicates</li><li>Routing events to layers and grouping incidents</li><li>Anomaly rules and correlation scoring</li><li>Checking every AI answer against the evidence</li></ul></div><div><h3 style="font-size:15px;margin:0 0 6px">AI agents</h3><ul class="plain"><li>Database agent (A1) and VM agent (A2)</li><li>Hypervisor agent (A3) when host data exists</li><li>Main RCA agent: root cause, cause-and-effect chain, fixes</li></ul></div></div>`);
 }
