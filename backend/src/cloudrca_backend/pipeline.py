@@ -43,7 +43,12 @@ from .routing import (
     route_and_resolve,
 )
 from .settings import SettingsError, load_settings
-from .specialist_runtime import JCodeCliTransport, SpecialistFailureCode, SpecialistRuntime, load_specialist_runtime_config
+from .specialist_runtime import (
+    JCodeCliTransport,
+    SpecialistFailureCode,
+    SpecialistRuntime,
+    load_specialist_runtime_config,
+)
 from .vm_agent import VMAgent
 
 SPECIALIST_LAYERS = frozenset({RoutingLayer.DATABASE, RoutingLayer.VM, RoutingLayer.HYPERVISOR})

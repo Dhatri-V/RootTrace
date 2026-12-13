@@ -13,6 +13,7 @@ from cloudrca_backend.contracts import ComponentRef, EvidenceReference, Layer, T
 from cloudrca_backend.correlation import CorrelationGraph
 from cloudrca_backend.incident_grouping import CandidateIncident, GroupingRationale, GroupingReasonType
 from cloudrca_backend.main_rca_agent import MainRcaAgent, MainRcaError, MainRcaRequest, load_main_rca_runtime_config
+from cloudrca_backend.settings import Profile, Settings, SettingsError
 from cloudrca_backend.specialist_runtime import (
     JCodeConfigurationError,
     JCodeProviderError,
@@ -22,7 +23,6 @@ from cloudrca_backend.specialist_runtime import (
     SpecialistRuntimeConfig,
     TokenUsage,
 )
-from cloudrca_backend.settings import Profile, Settings, SettingsError
 
 
 def config() -> SpecialistRuntimeConfig:
