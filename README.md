@@ -175,6 +175,37 @@ No API keys yet? Click **Open example** on the Dashboard or **Run analysis** pag
 4. When analysis finishes, click **View root cause** (or open **Incidents**) to inspect the **Incident map**, **Root cause and fixes**, **How the agents worked**, **Timeline**, **Evidence**, and **Findings** tabs. Use **Download JSON** or **Download Markdown** to export the report where available. Incidents where specialists found no anomaly are marked *Not enough evidence* (`insufficient_evidence`) and have no report.
 5. Treat observations as directly evidenced and hypotheses as explicitly labeled inferences.
 
+## Deployment evidence
+
+From a full RootTrace Git checkout with the development environment installed, run either command below.
+
+```bash
+uv run python scripts/demo_deployments.py
+uv run python scripts/demo_deployments.py --serve
+```
+
+The offline demo uses a temporary SQLite database, synthetic deployments and an error in `config/samples/deployment_errors.jsonl`. It compares real commits `eba823c` and `1398b9f`. Expect an orders error 240 seconds after deployment and a reference to line 55 of `examples/microservices-lab/orders/app.py`. The synthetic error illustrates a match and makes no claim about that commit causing a real incident. The demo deliberately omits model settings, so the RCA job shows failed and the incident shows not analyzed. Deployment evidence remains available. With `--serve`, open the printed incident URL on localhost port 8010. Stop with Ctrl+C.
+
+### Import deployments into your running API
+
+Before starting the API or worker that analyzes jobs, optionally set `CLOUDRCA_SOURCE_ROOT` to the absolute root of a trusted local Git checkout with Git on PATH. For the shop use the RootTrace repository root. Only enable this for a checkout whose history is safe for all API users to read. Source excerpts persist in incident and report artifacts and downloads. File filtering and credential redaction are best effort. Restrict access to the API and import only trusted records.
+
+The endpoint uses the same X-API-Key check as live logs. Configure the server with CLOUDRCA_INGEST_KEYS and set ROOTTRACE_INGEST_KEY in your client environment to one corresponding value. Without a configured key, ingestion returns 401. Post one JSON object per request before analyzing or replaying a dataset. In PowerShell, use either input file.
+
+```powershell
+$records = "config/samples/deployments.jsonl"
+# $records = "examples/microservices-lab/.deploy/changes.jsonl"
+Get-Content -Encoding UTF8 $records | Where-Object { $_.Trim() } | ForEach-Object {
+    Invoke-RestMethod -Method Post -Headers @{ "X-API-Key" = $env:ROOTTRACE_INGEST_KEY } -Uri "http://127.0.0.1:8000/api/v1/deployments" -ContentType "application/json; charset=utf-8" -Body $_ -ErrorAction Stop
+}
+```
+
+Each record needs `service`, `version`, a hexadecimal Git `commit`, `author`, UTC `deployed_at` and repository-relative `files_changed`. Shop records use lab-relative paths. Without services_changed, service identifies the affected service. When services_changed is supplied, only its entries qualify. An empty list matches nothing, and the shop's group name is never added to its list. The endpoint also accepts previous_commit, healthy, summary, action (deploy or rollback), and an optional unified diff up to 64 KiB. The shop records a redacted diff at deployment time. The backend prefers this patch, so a worker can display lines without a Git checkout. Reposting a service/version/commit at the same instant is idempotent. Use a distinct timestamp for each redeployment.
+
+For each service, the latest deployment strictly before its first observed ERROR or CRITICAL event qualifies within `CLOUDRCA_DEPLOYMENT_LOOKBACK_HOURS` (default 24, range 1 to 8760). Equal timestamps between candidates sort by a stable identity hash. Health is informational. The panel shows up to ten errors per match. No qualifying record yields **No recent change found**.
+
+When no usable recorded diff is available, Git compares the previous deployment with the deployed commit, or uses its first parent when the previous commit is omitted. Retrieval has a five-second budget across up to ten matches per job, eight file paths, 64 KiB of patch data and 80 changed lines per match. Only supported text source files are shown. Missing history, an unset checkout, empty changes or an unavailable patch yield **Source diff unavailable** without removing the suspected deployment. Trace highlights require a path and deployed line number in the error text.
+
 ## Horizontal scaling demo
 
 ```bash

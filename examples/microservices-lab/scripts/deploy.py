@@ -200,6 +200,15 @@ def _release(commit: str, ports: dict[str, int], history: list[Record], extra: R
             raise DeployError(f"Port {port} is used by something else. Stop it, or use --port-offset.")
     previous = history[-1]["commit"] if history else None
     files, services = _changes(previous, commit)
+    # The lab runs without the backend virtualenv. Use only the shared stdlib helper.
+    diff = ""
+    if previous and files:
+        sys.path.insert(0, str(LAB.parents[1] / "backend" / "src" / "cloudrca_backend"))
+        try:
+            from roottrace_diff import capture
+            diff = capture(LAB, previous, commit, files)
+        finally:
+            sys.path.pop(0)
     record: Record = {
         "service": LAB.name,
         "version": f"v{len(history) + 1}",
@@ -208,6 +217,7 @@ def _release(commit: str, ports: dict[str, int], history: list[Record], extra: R
         "summary": _git("log", "-1", "--format=%s", commit).decode().strip(),
         "deployed_at": "",
         "files_changed": files,
+        "diff": diff,
         "services_changed": services,
         "previous_commit": previous,
         **extra,

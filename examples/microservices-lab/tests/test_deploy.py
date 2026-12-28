@@ -110,6 +110,11 @@ def test_a_crashed_start_is_recorded_and_saved_data_is_kept(monkeypatch: pytest.
 def test_bad_deployment_is_recorded_and_rolled_back_without_losing_orders(tmp_path: Path) -> None:
     lab = tmp_path / "repo" / "examples" / "shop"
     lab.mkdir(parents=True)
+    helper = Path("backend/src/cloudrca_backend/roottrace_diff.py")
+    (lab.parents[1] / helper).parent.mkdir(parents=True)
+    shutil.copy(LAB.parents[1] / helper, lab.parents[1] / helper)
+    redaction = helper.with_name("redaction.py")
+    shutil.copy(LAB.parents[1] / redaction, lab.parents[1] / redaction)
     for name in CODE:
         source = LAB / name
         if source.is_dir():
@@ -168,6 +173,7 @@ def test_bad_deployment_is_recorded_and_rolled_back_without_losing_orders(tmp_pa
         assert (record["version"], record["commit"], record["previous_commit"]) == ("v2", bad, good)
         assert (record["author"], record["files_changed"]) == ("Test Author", ["orders/app.py"])
         assert record["services_changed"] == ["orders"]
+        assert "INSERT INTO order_items" in record["diff"]
         assert record["deployed_at"].endswith("Z")
         assert order() == 503
 

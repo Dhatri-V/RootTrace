@@ -44,6 +44,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import RequestResponseEndpoint
 
 from .blob_store import BlobStore, blob_store_from_env
+from .deployment_correlation import Deployment
 from .job_queue import JobQueue
 from .live_intake import MAX_BATCH_BYTES, MAX_BATCH_RECORDS, LiveIntake, app_for_key, load_intake_keys, utc_now
 from .similar_incidents import compare, could_match
@@ -186,6 +187,14 @@ def default_runner(payload: dict[str, object]) -> AnalysisResult:
 
 metadata = MetaData()
 schema_versions = Table("schema_version", metadata, Column("version", Integer, primary_key=True, autoincrement=False))
+deployments_table = Table(
+    "deployments", metadata,
+    Column("service", Text, primary_key=True),
+    Column("deployed_at", Text, primary_key=True),
+    Column("identity", Text, primary_key=True),
+    Column("record", Text, nullable=False),
+)
+
 jobs_table = Table(
     "analysis_jobs", metadata,
     Column("job_id", Text, primary_key=True), Column("status", Text, nullable=False),
@@ -255,6 +264,32 @@ class JobRepository:
         self.engine = database_engine(database)
         self.blobs = blobs
         self.migrate()
+
+    def save_deployment(self, record: Deployment) -> None:
+        from sqlalchemy.dialects.postgresql import insert as pg_insert
+        from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+        # A rollback or redeploy can reuse both version and commit at a different time.
+        key = [record.service, record.version, record.commit.lower()]
+        identity = hashlib.sha256(json.dumps(key).encode()).hexdigest()
+        stamp = record.deployed_at.isoformat(timespec="microseconds")
+        payload = record.model_dump_json()
+        with self.engine.begin() as connection:
+            statement = pg_insert(deployments_table) if self.engine.dialect.name == "postgresql" else sqlite_insert(deployments_table)
+            connection.execute(statement.on_conflict_do_nothing(), [
+                dict(service=service, deployed_at=stamp, identity=identity, record=payload)
+                for service in sorted(record.storage_keys)
+            ])
+
+    def latest_deployment(self, service: str, start: datetime, onset: datetime) -> Deployment | None:
+        cols = deployments_table.c
+        query = select(cols.record).where(
+            cols.service == service, cols.deployed_at >= start.isoformat(timespec="microseconds"),
+            cols.deployed_at < onset.isoformat(timespec="microseconds"),
+        ).order_by(cols.deployed_at.desc(), cols.identity).limit(1)
+        with self.engine.connect() as connection:
+            row = connection.scalar(query)
+        return Deployment.model_validate_json(row) if row else None
 
     def migrate(self) -> None:
         metadata.create_all(self.engine)
@@ -651,6 +686,27 @@ def create_app(
 
     app.mount("/ui", StaticFiles(directory=WEB_DIR, html=True), name="ui")
 
+    async def intake_body(request: Request, x_api_key: str | None) -> tuple[str, bytes]:
+        sender = app_for_key(ingest_keys or {}, x_api_key)
+        if sender is None:  # checked before the body is read
+            raise HTTPException(status_code=401, detail="missing or wrong X-API-Key")
+        body = bytearray()
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > MAX_BATCH_BYTES:
+                raise HTTPException(status_code=413, detail="batch exceeds 1 MiB")
+        return sender, bytes(body)
+
+    @app.post("/api/v1/deployments", response_model=Deployment)
+    async def receive_deployment(request: Request, x_api_key: str | None = Header(default=None)) -> Deployment:
+        _, body = await intake_body(request, x_api_key)
+        try:
+            record = Deployment.model_validate_json(body)
+        except ValidationError:
+            raise HTTPException(status_code=422, detail="Invalid deployment record or oversized diff") from None
+        await run_in_threadpool(repository.save_deployment, record)
+        return record
+
     @app.get("/healthz")
     def health() -> dict[str, str]:
         return {"status": "ok"}
@@ -694,14 +750,7 @@ def create_app(
     @app.post("/api/v1/logs", status_code=202, response_model=LogReceipt)
     async def receive_logs(request: Request, tasks: BackgroundTasks, x_api_key: str | None = Header(default=None)) -> LogReceipt:
         """Accept one small batch of live records from an app that has a key."""
-        sender = app_for_key(ingest_keys or {}, x_api_key)
-        if sender is None:  # checked before the body is read
-            raise HTTPException(status_code=401, detail="missing or wrong X-API-Key")
-        body = bytearray()
-        async for chunk in request.stream():
-            body += chunk
-            if len(body) > MAX_BATCH_BYTES:
-                raise HTTPException(status_code=413, detail="batch exceeds 1 MiB")
+        sender, body = await intake_body(request, x_api_key)
         try:
             batch = LogBatch.model_validate_json(bytes(body))
         except ValidationError:
@@ -907,5 +956,6 @@ def main() -> None:
         return
     from .pipeline import build_production_pipeline
 
-    runner = build_production_pipeline(JobRepository(database).dataset_content)
+    repository = JobRepository(database)
+    runner = build_production_pipeline(repository.dataset_content, deployment_lookup=repository.latest_deployment)
     uvicorn.run(create_app(database, runner, ingest_keys=load_intake_keys(os.environ)), host=host, port=port)
