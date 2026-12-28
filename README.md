@@ -175,6 +175,16 @@ No API keys yet? Click **Open example** on the Dashboard or **Run analysis** pag
 4. When analysis finishes, click **View root cause** (or open **Incidents**) to inspect the **Incident map**, **Root cause and fixes**, **How the agents worked**, **Timeline**, **Evidence**, and **Findings** tabs. Use **Download JSON** or **Download Markdown** to export the report where available. Incidents where specialists found no anomaly are marked *Not enough evidence* (`insufficient_evidence`) and have no report.
 5. Treat observations as directly evidenced and hypotheses as explicitly labeled inferences.
 
+## Horizontal scaling demo
+
+```bash
+.venv/bin/uv run python scripts/scaling_demo.py
+```
+
+Twelve incidents arrive at once. The demo runs them with one worker, then lets RootTrace add workers as the queue grows, up to three. It uses the real worker loop and job store, with every worker in its own process. The queue is a local stand-in for Amazon SQS and the AI time is simulated, so it is free and works offline. It shows how the workers share jobs, not how fast the AI models are.
+
+On AWS, `deployment/terraform/services.tf` applies the same limits to the worker service. That has not been load tested.
+
 ## Tests and evaluation
 
 Run the full local validation suite:
