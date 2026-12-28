@@ -157,6 +157,7 @@ def with_remediation(reference: str) -> str:
     payload = json.loads(report())
     payload["remediations"] = [{
         "action": "Add CPU capacity to vm-1", "kind": "fix", "layer": "vm_guest_os", "rationale": "CPU rose before the errors",
+        "risk": "medium", "impact": "Adds VM CPU headroom and reduces database latency.",
         "evidence": [{"evidence_id": "cite-2", "kind": "event", "reference_id": reference}],
     }]
     return json.dumps(payload)
@@ -170,9 +171,29 @@ def test_remediations_must_cite_supplied_evidence() -> None:
 
     result = MainRcaAgent(config(), Transport([with_remediation("event-1")]), logger=Recorder()).analyze(request())
     assert [(item.kind.value, item.action) for item in result.report.remediations] == [("fix", "Add CPU capacity to vm-1")]
+    remediation = result.report.remediations[0]
+    assert remediation.risk is not None and remediation.risk.value == "medium"
+    assert remediation.impact == "Adds VM CPU headroom and reduces database latency."
+
+
+def test_remediation_risk_and_impact_are_optional() -> None:
+    payload = json.loads(report())
+    payload["remediations"] = [{
+        "action": "Capture longer CPU telemetry", "kind": "investigate", "layer": "vm_guest_os",
+        "rationale": "The available evidence is inconclusive.", "evidence": [{
+            "evidence_id": "cite-2", "kind": "event", "reference_id": "event-1",
+        }],
+    }]
+
+    result = MainRcaAgent(config(), Transport([json.dumps(payload)]), logger=Recorder()).analyze(request())
+    remediation = result.report.remediations[0]
+    assert remediation.risk is None
+    assert remediation.impact is None
 
 
 def test_prompt_asks_for_evidence_backed_remediations() -> None:
     transport = Transport([report()])
     MainRcaAgent(config(), transport, logger=Recorder()).analyze(request())
     assert "Propose 2 to 5 concrete remediations" in transport.prompts[0]
+    assert "risk of low, medium, or high" in transport.prompts[0]
+    assert "states the expected impact" in transport.prompts[0]

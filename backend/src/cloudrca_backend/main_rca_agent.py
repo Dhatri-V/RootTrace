@@ -296,8 +296,9 @@ REASONING_RULES = (
     "6. Propose 2 to 5 concrete remediations, ordered by urgency: a mitigate action that stops the impact now, a fix "
     "for the root cause, and a prevent action (configuration, capacity, alerting); add an investigate action naming "
     "the missing telemetry when confidence is not high. Each remediation names its layer, explains in rationale why "
-    "the cited evidence calls for it, and cites at least one event ID from INPUT.events. Never invent commands, "
-    "settings, or components that the evidence does not mention.",
+    "the cited evidence calls for it, gives a risk of low, medium, or high, states the expected impact, and cites at "
+    "least one event ID from INPUT.events. Never invent commands, settings, or components that "
+    "the evidence does not mention.",
 )
 
 

@@ -577,12 +577,16 @@ async function renderIncident(id) {
   const remediations = report?.remediations || [];
   const occurrences = new Map();
   const fixes = remediations.map((fix) => {
-    const signature = JSON.stringify([
+    const signatureParts = [
       fix.kind ?? "",
       fix.layer ?? "",
       fix.action ?? "",
       fix.rationale ?? "",
-    ]);
+    ];
+    if (fix.risk != null || fix.impact != null) {
+      signatureParts.push(fix.risk ?? "", fix.impact ?? "");
+    }
+    const signature = JSON.stringify(signatureParts);
     const occurrence = occurrences.get(signature) || 0;
     occurrences.set(signature, occurrence + 1);
     return {
@@ -610,6 +614,8 @@ async function renderIncident(id) {
           <div class="muted" style="font-size:12px;margin-top:4px">${esc(layerName(fix.layer))}</div>
         </td>
         <td>${esc(tidy(fix.action))}</td>
+        <td>${fix.risk ? `<span class="badge ${fix.risk === "high" ? "red" : fix.risk === "medium" ? "amber" : ""}">${esc(titleCase(fix.risk))}</span>` : '<span class="muted">—</span>'}</td>
+        <td class="muted">${fix.impact ? esc(tidy(fix.impact)) : "—"}</td>
         <td class="muted">${esc(tidy(fix.rationale))}</td>
         <td>
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
@@ -629,7 +635,7 @@ async function renderIncident(id) {
       <div class="table-wrap" style="border:1px solid var(--line);border-radius:8px">
         <table>
           <thead>
-            <tr><th>Type</th><th>Action</th><th>Why</th><th>Review decision</th></tr>
+            <tr><th>Type</th><th>Action</th><th>Risk</th><th>Expected impact</th><th>Why</th><th>Review decision</th></tr>
           </thead>
           <tbody>${rows}</tbody>
         </table>

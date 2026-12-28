@@ -78,6 +78,8 @@ def render_markdown(context: ReportContext) -> str:
         lines.extend(("", "## Suggested fixes"))
         lines.extend(
             f"- **{item.kind.value}** ({item.layer.value}): {item.action} — {item.rationale} "
+            f"{f'[risk: {item.risk.value}] ' if item.risk is not None else ''}"
+            f"{f'[impact: {item.impact}] ' if item.impact is not None else ''}"
             f"[evidence: {', '.join(reference.reference_id for reference in item.evidence)}]"
             for item in report.remediations
         )

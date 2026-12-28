@@ -243,6 +243,12 @@ class RemediationKind(StrEnum):
     INVESTIGATE = "investigate"  # collect what is missing to confirm the cause
 
 
+class RemediationRisk(StrEnum):
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+
+
 class Remediation(ContractModel):
     """A suggested action; like every claim in the report it must cite evidence from the input."""
 
@@ -250,6 +256,8 @@ class Remediation(ContractModel):
     kind: RemediationKind
     layer: Layer
     rationale: NonEmptyText
+    risk: RemediationRisk | None = None
+    impact: NonEmptyText | None = None
     evidence: tuple[EvidenceReference, ...] = Field(min_length=1)
 
 
