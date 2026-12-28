@@ -455,7 +455,7 @@ function incidentTable(items, { limit } = {}) {
 
 async function renderDashboard() {
   app.innerHTML = pageHead([["RootTrace", "#/"], ["Dashboard"]], "Dashboard", "Incidents RootTrace has analyzed and the latest root cause it found.",
-    '<a class="btn primary" href="#/analyze">Run analysis</a>') + loading();
+    `${EXAMPLE_LINK}<a class="btn primary" href="#/analyze">Run analysis</a>`) + loading();
   const items = await allIncidents(true);
   const found = items.filter((i) => i.payload.analysis_outcome === "rca_reported");
   const failed = items.filter((i) => i.payload.analysis_outcome === "rca_failed");
@@ -474,7 +474,7 @@ async function renderDashboard() {
     }
   }
   app.innerHTML = pageHead([["RootTrace", "#/"], ["Dashboard"]], "Dashboard", "Incidents RootTrace has analyzed and the latest root cause it found.",
-    '<a class="btn primary" href="#/analyze">Run analysis</a>') +
+    `${EXAMPLE_LINK}<a class="btn primary" href="#/analyze">Run analysis</a>`) +
     `<div class="grid cols-4" style="margin-bottom:20px">${metric("Incidents", items.length, "All analyzed incidents")}${metric("Root cause found", found.length, "With an evidence-backed report")}${metric("Analysis failed", failed.length, "Retry from Run analysis")}${metric("Latest incident", items.length ? when(items[0].payload.timestamp) : "None", "UTC", true)}</div>` +
     spotlight + container("Recent incidents", incidentTable(items, { limit: 8 }), { counter: items.length, flush: true, actions: '<a class="btn" href="#/incidents">View all</a>' });
 }
@@ -502,10 +502,19 @@ async function renderIncidents() {
 }
 
 
+// A saved real analysis, so the console can be explored with no API keys and no AI call.
+const EXAMPLE_LINK = '<a class="btn" href="#/incidents/example">Open example</a>';
+async function loadExample() {
+  const response = await fetch("example.json");
+  if (!response.ok) throw new Error(`The saved example could not be loaded (${response.status}).`);
+  return response.json();
+}
+
 async function renderIncident(id) {
   app.innerHTML = pageHead([["RootTrace", "#/"], ["Incidents", "#/incidents"], ["Incident"]], "Incident") + loading();
-  const incident = await api(`/incidents/${encodeURIComponent(id)}`);
-  const data = scoped(incident, await jobArtifacts(incident.job_id));
+  const example = id === "example" ? await loadExample() : null;
+  const incident = example ? example.incident : await api(`/incidents/${encodeURIComponent(id)}`);
+  const data = scoped(incident, example ? example.artifacts : await jobArtifacts(incident.job_id));
   const p = incident.payload;
   const report = data.report ? data.report.payload : null;
   const components = [...new Set((p.affected_components || []).map((c) => c.component_id))];
@@ -646,9 +655,10 @@ async function renderIncident(id) {
       ? `<div class="table-wrap" style="border:1px solid var(--line);border-radius:8px"><table><thead><tr><th>Time (UTC)</th><th>What happened</th></tr></thead><tbody>${[...(report?.timeline || p.timeline)].sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp))).map((t) => `<tr><td class="mono nowrap">${when(t.timestamp, false)}</td><td>${esc(tidy(t.summary))}</td></tr>`).join("")}</tbody></table></div>`
       : '<div class="empty"><b>No timeline saved</b></div>'),
     evidence: () => (data.events.length ? `<p class="muted" style="margin-top:0">The exact log lines and metrics behind this incident. Click a row to see the raw record.</p><div class="table-wrap" style="border:1px solid var(--line);border-radius:8px"><table><thead><tr><th>Time (UTC)</th><th>Layer</th><th>Severity</th><th>Message</th></tr></thead><tbody>${data.events.map((e) => `<tr><td class="mono nowrap">${when(e.payload.timestamp, false)}</td><td class="nowrap">${esc(layerName(e.payload.layer))}</td><td class="nowrap">${esc(titleCase(e.payload.severity))}</td><td><details class="row-details"><summary>${esc(e.payload.message || e.payload.event_id)}</summary><pre class="json">${esc(JSON.stringify(e.payload, null, 2))}</pre></details></td></tr>`).join("")}</tbody></table></div>` : '<div class="empty"><b>No evidence saved</b></div>'),
-    findings: () => (data.findings.length ? `<div class="stack">${data.findings.map((f) => { const d = f.payload.finding || {}; return `<div class="container" style="margin:0"><div class="container-head"><div><h2 style="font-size:16px">${esc(f.payload.specialist)} · ${esc(layerName(f.payload.layer))}: ${esc(titleCase(d.error_type || "finding"))}</h2><p>Confidence ${esc(confidence(d.confidence))}</p></div>${status(f.payload.severity === "critical" || f.payload.severity === "error" ? "bad" : "warn", titleCase(f.payload.severity || ""))}</div><div class="container-body"><ul class="plain">${(d.observations || []).map((o) => `<li>${esc(tidy(o.statement))}</li>`).join("")}</ul>${(d.symptoms || []).length ? `<p class="muted" style="margin:8px 0 0">Symptoms: ${esc(d.symptoms.join(", "))}</p>` : ""}</div></div>`; }).join("")}</div>` : '<div class="empty"><b>No specialist findings saved</b></div>'),
+    findings: () => (data.findings.length ? `<div class="stack">${data.findings.map((f) => { const d = f.payload.finding || {}; return `<div class="container" style="margin:0"><div class="container-head"><div><h2 style="font-size:16px">${esc(f.payload.specialist)} · ${esc(layerName(f.payload.layer))}: ${esc(titleCase(d.error_type || "finding"))}</h2><p>Confidence ${esc(confidence(d.confidence))}</p></div>${status(f.payload.severity === "critical" || f.payload.severity === "error" ? "bad" : "warn", titleCase(f.payload.severity || ""))}</div><div class="container-body"><ul class="plain">${(d.observations || []).map((o) => `<li>${esc(tidy(o.statement))}</li>`).join("")}</ul>${(d.symptoms || []).length ? `<p class="muted" style="margin:8px 0 0">Symptoms: ${esc(d.symptoms.map((x) => tidy(x?.statement ?? x)).join(", "))}</p>` : ""}</div></div>`; }).join("")}</div>` : '<div class="empty"><b>No specialist findings saved</b></div>'),
   };
-  app.innerHTML = pageHead([["RootTrace", "#/"], ["Incidents", "#/incidents"], [title]], title, esc(summaryOf(p)), `${download}${replay}`) +
+  app.innerHTML = pageHead([["RootTrace", "#/"], ["Incidents", "#/incidents"], [title]], title, esc(summaryOf(p)), `${download}${example ? "" : replay}`) +
+    (example ? `<div class="alert info" style="margin-bottom:20px">${ICON.info}<div><b>Saved example, not a live analysis</b>A real RootTrace result for the made-up sample incident, saved on ${esc(when(example.analyzed_at))} UTC. No AI is running now.</div></div>` : "") +
     container("Details", `<div class="kv">${kv}</div>`) +
     container("Severity & Business Impact", `<div class="kv">${impactKv}</div>`, { description: esc(impact.sentence) }) +
     investigationEvaluation(incident, data, report) +
@@ -738,7 +748,7 @@ function renderAnalyze() {
       ${container("Upload your logs", `<label class="drop" id="drop"><input id="file" type="file" accept=".json,.jsonl" hidden ${frozen ? "disabled" : ""}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4M7.5 8.5 12 4l4.5 4.5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
         <b>Drop a JSON or JSONL file here, or click to choose one</b><span class="muted">For example the incident.jsonl the Splitwise collector writes.</span></label>`)}
-      ${container("Try the sample incident", `<p style="margin-top:0">A small made-up incident: a Redis database slowed down because its VM ran out of CPU. Good for a quick demo.</p><button class="btn primary" id="sample" ${frozen ? "disabled" : ""}>Use the sample</button>`)}</div>`;
+      ${container("Try the sample incident", `<p style="margin-top:0">A small made-up incident: a Redis database slowed down because its VM ran out of CPU. Good for a quick demo.</p><div class="actions"><button class="btn primary" id="sample" ${frozen ? "disabled" : ""}>Use the sample</button> ${EXAMPLE_LINK}</div><p class="muted" style="margin-bottom:0">No API keys? Open the example to see a saved result.</p>`)}</div>`;
     const drop = document.getElementById("drop");
     const file = document.getElementById("file");
     file.addEventListener("change", () => file.files[0] && upload(file.files[0]));

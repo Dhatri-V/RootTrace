@@ -167,6 +167,8 @@ Open the local URL printed by Streamlit (normally `http://localhost:8501`). The 
 
 ### Short walkthrough
 
+No API keys yet? Click **Open example** on the Dashboard or **Run analysis** page. It opens a real analysis of the sample incident that was saved earlier, and it is labelled as saved. No AI is called.
+
 1. Open **Run analysis** in the web console navigation.
 2. Either drop or choose a JSON/JSONL file under **Upload your logs**, or click **Use the sample** under **Try the sample incident** to load the bundled `redis_vm_cpu_incident.jsonl` fixture. (The bundled sample does not produce a complete RCA report without the required JCode, Qwen specialist, and Gemini main-RCA runtime configured.)
 3. Click **Start analysis** and follow the progress stages (`Uploaded` → `Queued` → `Analyzing` → `Report ready`). If a job fails, use **Retry** or **Analyze another file**.
