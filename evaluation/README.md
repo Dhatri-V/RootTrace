@@ -2,55 +2,97 @@
 
 ## Known-fault comparison
 
-`scenarios/` contains five labeled, synthetic JSONL datasets. Each `*.expected.json` names the expected faulty
-component, layer, and cause. They exercise VM CPU pressure, VM disk exhaustion, application write concurrency,
-database corruption, and Redis symptoms following VM CPU saturation. These are constructed examples, not real
-incidents or evidence of real-world accuracy.
+`scenarios/` contains 15 labeled JSONL datasets and one `*.expected.json` for each. All examples are synthetic and
+must not be treated as evidence of real-world accuracy:
 
-Run the production RootTrace pipeline and a Gemini baseline over every scenario:
+- Five existing constructed cases: VM CPU pressure, VM disk exhaustion, application write concurrency, database
+  corruption, and Redis symptoms following VM CPU saturation.
+- Ten collected runs of the local microservices lab: Orders/Inventory SQLite pool exhaustion, Orders/Inventory
+  service crashes, and injected Orders-to-Inventory latency (750, 1500, and 3500 ms). The repeated pool-fault runs
+  are separate collected windows of the same known fault, not independent fault types.
+
+The lab application and safe fault controls are documented in
+[`../examples/microservices-lab/README.md`](../examples/microservices-lab/README.md). Lab exports were collected
+from the structured service logs using `scripts/collect_jsonl.py`; the exported records were checked by RootTrace's
+normalizer. They are genuine local executions of a deliberately synthetic application, not production incidents.
+The expected labels for those runs come from the specific fault command and the lab's documented underlying cause.
+
+### Provider run status (2026-12-28)
+
+The evaluation command was run across all 15 scenarios with provider credentials and RootTrace runtime settings
+explicitly unset. It produced no model answers and made no provider requests. Each RootTrace job failed before model
+invocation because `CLOUDRCA_PROFILE`, `CLOUDRCA_DATA_DIR`, `CLOUDRCA_KNOWLEDGE_DIR`, and
+`CLOUDRCA_JCODE_BINARY` were not configured. Each Gemini baseline was skipped because `GEMINI_API_KEY` was absent.
+These are setup failures, not model misses. Accuracy is **not measurable** (0 of 15 model outputs from either side).
+
+The Gemini model name requested by the runner default is `gemini-2.5-flash`; it was **not invoked**. RootTrace's model
+and version are **not configured**, so they cannot be reported. No paid or free-tier API quota was used. The scenario
+failures observed were:
+
+| Scenario | Expected layer / component | RootTrace attempt | Gemini attempt |
+| --- | --- | --- | --- |
+| `crash_inventory_first` | `application` / `inventory` | Blocked: runtime settings absent | Blocked: API key absent; no request |
+| `crash_orders_first` | `application` / `orders` | Blocked: runtime settings absent | Blocked: API key absent; no request |
+| `database_corruption` | `database` / `splitwise-sqlite` | Blocked: runtime settings absent | Blocked: API key absent; no request |
+| `lab_pool_orders_check` | `application` / `orders` | Blocked: runtime settings absent | Blocked: API key absent; no request |
+| `latency_inventory_1500` | `application` / `inventory` | Blocked: runtime settings absent | Blocked: API key absent; no request |
+| `latency_inventory_750` | `application` / `inventory` | Blocked: runtime settings absent | Blocked: API key absent; no request |
+| `latency_inventory_timeout` | `application` / `inventory` | Blocked: runtime settings absent | Blocked: API key absent; no request |
+| `pool_inventory_first` | `application` / `inventory` | Blocked: runtime settings absent | Blocked: API key absent; no request |
+| `pool_inventory_repeat` | `application` / `inventory` | Blocked: runtime settings absent | Blocked: API key absent; no request |
+| `pool_orders_repeat` | `application` / `orders` | Blocked: runtime settings absent | Blocked: API key absent; no request |
+| `pool_orders_short` | `application` / `orders` | Blocked: runtime settings absent | Blocked: API key absent; no request |
+| `redis_vm_cpu` | `vm_guest_os` / `vm-worker-08` | Blocked: runtime settings absent | Blocked: API key absent; no request |
+| `splitwise_vm_pressure` | `vm_guest_os` / `i-synthetic-vm-pressure` | Blocked: runtime settings absent | Blocked: API key absent; no request |
+| `splitwise_write_concurrency` | `application` / `splitwise-api` | Blocked: runtime settings absent | Blocked: API key absent; no request |
+| `vm_disk_exhaustion` | `vm_guest_os` / `i-synthetic-disk-full` | Blocked: runtime settings absent | Blocked: API key absent; no request |
+
+This run does **not** satisfy the live accuracy comparison. To collect actual predictions, configure RootTrace with
+providers/models that are confirmed to be free-tier-only, and set `GEMINI_API_KEY` for an available free-tier
+Gemini quota. Confirm both configurations cannot incur charges before running; do not switch to a paid model or
+quota. Then run all scenarios:
 
 ```bash
-.venv/bin/python -m scripts.evaluate_vs_baseline
+.venv/bin/uv run python scripts/evaluate_vs_baseline.py
 ```
 
-The command prints a Markdown comparison table with the top-1 layer/component and per-field correctness, diagnosis
-time, token counts where exposed by the provider, and failures. Missing configuration and model/API errors are
-reported for every affected scenario rather than silently omitted. RootTrace's current report artifacts do not
-expose token usage, so those cells are `N/A`. No Gemini request is made unless `GEMINI_API_KEY` is set. The baseline
-model can be changed with `GEMINI_MODEL` or `--model`; RootTrace requires its usual Qwen specialist and main-RCA
-provider configuration. The baseline spaces requests by six seconds by default (`--request-interval-seconds` can
-change this) and retries HTTP 429 responses at most twice, honoring `Retry-After` when supplied and otherwise using
-bounded exponential backoff. It never waits longer than 60 seconds for one retry. A depleted daily/project quota will still fail until it resets; rerun the comparison
-after quota is available. The benchmark can incur provider charges when those credentials are configured.
+The script prints every scenario, including incorrect predictions and provider failures. It makes one plain Gemini
+request per scenario; the baseline gets only raw JSONL and asks for JSON, without RootTrace tools, specialist agents,
+routing logic, or evidence checks. Gemini defaults to `gemini-2.5-flash` and can be changed with `GEMINI_MODEL` or
+`--model`. Requests are spaced by six seconds by default and HTTP 429 retries are bounded; rate limits may still block
+the run. RootTrace timings cover its end-to-end pipeline while Gemini timings cover one request, so they are observed
+latencies rather than equivalent compute budgets. RootTrace report artifacts do not currently expose token counts.
 
-The baseline is one Gemini request containing the raw JSONL and a request for JSON output. It does not call RootTrace,
-specialist agents, routing logic, tools, or evidence checks. Its specific limitation is that no mechanism verifies
-whether its layer/component choice is supported by log records; it may report an obvious downstream error as the
-cause. RootTrace timings include its end-to-end pipeline while Gemini timings cover one API request, so compare them
-as observed diagnosis latency, not equivalent compute budgets.
+### Reproducing the lab samples
 
-### Latest recorded results
+Follow the service startup and log setup in the lab README. The collected faults used bounded four-second runs for
+service crashes and pool exhaustion; injected latency used the Inventory target at 750, 1500, or 3500 ms. For example,
+from `examples/microservices-lab/` with the services running and `DATABASE_POOL_FAULTS_ENABLED=true`:
 
-The latest local invocation completed without provider configuration. No model diagnosis was attempted, so `Not run`
-is not a miss and is not an accuracy result. Run the command above with both provider configurations to replace this
-status with measured results; the script includes every scenario, including incorrect predictions and failures.
+```bash
+start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+../../.venv/bin/python scripts/faults/database_exhaustion.py --service orders --duration 4 --apply
+# Send one or more POST /orders requests while the fault is active.
+end=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+../../.venv/bin/python scripts/collect_jsonl.py \
+  --logs logs/gateway.jsonl logs/orders.jsonl logs/inventory.jsonl \
+  --scenario pool_orders_new_run --start "$start" --end "$end" \
+  --window-seconds 10 --output ../../evaluation/scenarios/pool_orders_new_run.jsonl
+```
 
-| Scenario | Expected top-1 layer / component | RootTrace | Gemini baseline |
-| --- | --- | --- | --- |
-| `redis_vm_cpu` | `vm_guest_os` / `vm-worker-08` | Not run (configuration absent) | Not run (`GEMINI_API_KEY` absent) |
-| `splitwise_vm_pressure` | `vm_guest_os` / `i-synthetic-vm-pressure` | Not run (configuration absent) | Not run (`GEMINI_API_KEY` absent) |
-| `splitwise_write_concurrency` | `application` / `splitwise-api` | Not run (configuration absent) | Not run (`GEMINI_API_KEY` absent) |
-| `vm_disk_exhaustion` | `vm_guest_os` / `i-synthetic-disk-full` | Not run (configuration absent) | Not run (`GEMINI_API_KEY` absent) |
-| `database_corruption` | `database` / `splitwise-sqlite` | Not run (configuration absent) | Not run (`GEMINI_API_KEY` absent) |
+Use the corresponding `service_crash.py` or `injected_latency.py` command documented in the lab README for other
+fault types; configure Orders to send Inventory requests through the latency proxy before starting it. The scripts
+are dry-run by default; `--apply` is required. Each newly added dataset needs a matching expected label based on the
+fault actually applied, not a model response.
 
 ## Deterministic regression scorecard
 
 Run the CI-safe scorecard with:
 
 ```bash
-.venv/bin/python scripts/run_evaluation.py
+.venv/bin/uv run python scripts/run_evaluation.py
 ```
 
-It exercises deterministic normalization, routing, specialist orchestration, correlation, main-RCA validation, reporting,
-API, and Streamlit-client regression tests, plus the production pipeline runner end to end. LLM responses in these tests
-are scripted; this scorecard validates wiring and evidence checks, not model quality.
+It exercises deterministic normalization, routing, specialist orchestration, correlation, main-RCA validation,
+reporting, API, and Streamlit-client regression tests, plus the production pipeline runner end to end. LLM responses
+in these tests are scripted; this scorecard validates wiring and evidence checks, not model quality.
