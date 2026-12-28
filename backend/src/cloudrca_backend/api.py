@@ -172,7 +172,7 @@ class RollbackApproval(BaseModel):
 
 
 class Rollback(BaseModel):
-    """``state`` is off, unavailable, ready, unsafe, running, blocked, recovered or not_recovered."""
+    """``state`` is off, unavailable, ready, unsafe, running, unknown, blocked, recovered or not_recovered."""
 
     state: str
     approved_by: str | None = None
@@ -241,7 +241,7 @@ incident_reviews_table = Table(
     Column("created_at", Text, nullable=False),
 )
 
-ROLLBACK_LIMIT = timedelta(minutes=10)  # longer than any attempt can take, so its process must have stopped
+ROLLBACK_LIMIT = timedelta(minutes=10)  # longer than an attempt should take; after this the result is unknown until it is saved
 rollbacks_table = Table(
     "incident_rollbacks", metadata,
     Column("incident_key", Text, primary_key=True),  # one attempt per incident, enforced by the database
@@ -407,7 +407,7 @@ class JobRepository:
             return None
         state, detail, approved_at = str(row.state), json.loads(str(row.detail)), datetime.fromisoformat(str(row.approved_at))
         if state == "running" and datetime.now(UTC) - approved_at > ROLLBACK_LIMIT:
-            state, detail = "not_recovered", {"message": "RootTrace stopped during the rollback. Check the shop now."}
+            state, detail = "unknown", {"message": "The rollback is taking too long or was interrupted. Check the shop now."}
         return Rollback(state=state, approved_by=str(row.approved_by), approved_at=approved_at, detail=detail)
 
     def claim_rollback(self, key: str, approver: str) -> bool:

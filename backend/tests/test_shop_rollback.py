@@ -191,7 +191,9 @@ def test_a_rollback_that_stopped_midway_asks_for_an_engineer(
     monkeypatch.setattr(api, "ROLLBACK_LIMIT", timedelta(0))
     status = client.get(path).json()
     assert approve(client, path).status_code == 409
-    assert status["state"] == "not_recovered" and "Check the shop" in status["detail"]["message"]
+    assert status["state"] == "unknown" and "Check the shop" in status["detail"]["message"]
+    api.JobRepository(tmp_path / "jobs.sqlite3").finish_rollback("incident-one", "recovered", {})
+    assert client.get(path).json()["state"] == "recovered", "a slow attempt still reports its real result"
 
 
 def test_an_error_seen_before_the_deployment_in_another_incident_is_not_new(tmp_path: Path, shop: tuple[Path, Shop]) -> None:

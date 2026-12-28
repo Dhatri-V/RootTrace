@@ -691,7 +691,7 @@ async function renderSimilar(matches) {
 }
 const ROLLBACK_RESULT = {
   recovered: ["ok", "Recovered"], not_recovered: ["bad", "Not recovered"], blocked: ["bad", "Stopped: needs an engineer"],
-  unsafe: ["warn", "Automatic rollback is not safe here"], unavailable: ["warn", "Rollback is not available right now"],
+  unknown: ["warn", "Result not known yet"], unsafe: ["warn", "Automatic rollback is not safe here"], unavailable: ["warn", "Rollback is not available right now"],
 };
 function rollbackHtml(rollback) {
   if (!rollback || rollback.state === "off") return "";
@@ -906,7 +906,7 @@ async function renderIncident(id) {
     if (state.incidentRenderGeneration !== incidentRenderGeneration || !dataPanel.isConnected) return;
     const box = document.getElementById("rollback");
     if (box) box.innerHTML = rollbackHtml(rollback);
-    if (rollback.state === "running") setTimeout(() => refreshRollback(api(rollbackPath).catch(() => rollback)), 3000);
+    if (["running", "unknown"].includes(rollback.state)) setTimeout(() => refreshRollback(api(rollbackPath).catch(() => rollback)), 3000);
   };
   if (!example && report) {
     refreshRollback(api(rollbackPath)).catch(() => { /* the incident is complete without this */ });

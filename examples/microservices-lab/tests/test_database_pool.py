@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
 from uuid import uuid4
 
 import pytest
@@ -186,6 +186,7 @@ def test_pool_fault_exhaustion_returns_503_and_recovers(
         status = controller.status(fault_id)
         assert status is not None
         while status["status"] == "starting" and monotonic() < deadline:
+            sleep(0.01)  # polling without a pause can keep the fault's thread from getting the lock
             next_status = controller.status(fault_id)
             assert next_status is not None
             status = next_status
