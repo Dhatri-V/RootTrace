@@ -625,6 +625,182 @@ async function loadExample() {
   return response.json();
 }
 
+function renderPrintReport({ id, title, p, report, data, impact, review, fixes, decisions, isExample }) {
+  const win = p.time_window || {};
+  const components = [...new Set((p.affected_components || []).map((c) => c.component_id).filter(Boolean))];
+  const layers = (p.affected_layers || []).map(layerName);
+  const outcomeText = OUTCOME[p.analysis_outcome]?.[1] || titleCase(p.analysis_outcome || "unknown");
+  const execSummary = tidy(p.summary) || tidy(report?.probable_root_cause) || "No executive summary was recorded for this incident.";
+  const timelineItems = [...(report?.timeline || p.timeline || [])].sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp)));
+  const alternatives = report?.alternative_hypotheses || [];
+  const findings = data.findings || [];
+  const events = data.events || [];
+  const rootDecision = isReviewDecision(review.root) ? review.root : null;
+
+  const kvGrid = (items) => `<div class="print-kv">${items.map(([k, v]) => `<div><div class="print-k">${esc(k)}</div><div class="print-v">${v}</div></div>`).join("")}</div>`;
+
+  const formatTimeSec = (value) => {
+    if (!value) return "—";
+    const d = new Date(value);
+    return Number.isNaN(d.getTime()) ? esc(value) : d.toISOString().slice(11, 19);
+  };
+
+  const basicDetails = kvGrid([
+    ["Incident ID", `<span class="mono">${esc(p.incident_id || id)}</span>`],
+    ["Analysis Outcome", esc(outcomeText)],
+    ["Severity", esc(titleCase(p.severity || "unknown"))],
+    ["Status", esc(titleCase(p.status || "unknown"))],
+    ["Started (UTC)", `<span class="mono">${when(win.start || p.timestamp)}</span>`],
+    ["Ended (UTC)", `<span class="mono">${when(win.end)}</span>`],
+    ["Affected Layers", esc(layers.length ? layers.join(", ") : "—")],
+    ["Affected Components", `<span class="mono">${esc(components.length ? components.join(", ") : "—")}</span>`],
+    ["Model", esc(report?.runtime?.model || "—")],
+    ["Analysis Time", esc(duration(p.duration_ms))],
+    ["AI Tokens Used", esc(tokenText(agentUsages(p)))],
+    ["Report Generated (UTC)", `<span class="mono">${when(new Date().toISOString())}</span>`],
+  ]);
+
+  const impactDetails = kvGrid([
+    ["Impact Level", `<strong>${esc(impact.level)}</strong>`],
+    ["Observed Errors", `<span class="mono">${esc(impact.errors)}</span>`],
+    ["Window Duration", impact.durationMinutes === null ? "—" : esc(plural(impact.durationMinutes, "minute"))],
+    ["Layers Affected", `<span class="mono">${esc(impact.layersAffected)}</span>`],
+  ]);
+
+  const rcaSection = report ? `
+    <div class="print-callout">
+      <div class="print-callout-head">
+        <strong>Probable Root Cause</strong>
+        <span class="print-tag hypothesis">Hypothesis</span>
+        ${rootDecision ? `<span class="print-tag review">Engineer review: ${esc(titleCase(rootDecision))}</span>` : ""}
+      </div>
+      <p>${esc(tidy(report.probable_root_cause) || "Not specified.")}</p>
+      <div class="print-meta">
+        <span>Confidence: <strong>${esc(confidence(report.confidence))}</strong></span>
+        <span>Root Cause Layer: <strong>${esc(layerName(report.root_cause_layer))}</strong></span>
+        <span>Component: <strong class="mono">${esc(report.root_cause_component?.component_id || "—")}</strong></span>
+      </div>
+    </div>
+    ${(report.causal_chain || []).length ? `
+      <div class="print-subsection">
+        <h3>Causal Chain <span class="print-tag ai">AI-generated</span></h3>
+        <ol class="print-list">${report.causal_chain.map((e) => `<li>${esc(tidy(e.summary))}</li>`).join("")}</ol>
+      </div>` : ""}
+    ${alternatives.length ? `
+      <div class="print-subsection">
+        <h3>Alternative Hypotheses Considered <span class="print-tag hypothesis">Hypothesis</span></h3>
+        <ul class="print-list">${alternatives.map((a, index) => {
+          const altDecision = isReviewDecision(review[`alt-${index}`]) ? review[`alt-${index}`] : null;
+          return `<li>${esc(tidy(a.summary))} <span class="print-muted">(Confidence: ${esc(titleCase(a.confidence?.level || "n/a"))}${altDecision ? `; Engineer review: ${esc(titleCase(altDecision))}` : ""})</span></li>`;
+        }).join("")}</ul>
+      </div>` : ""}
+    ${report.uncertainty ? `
+      <div class="print-subsection">
+        <h3>Known Uncertainty &amp; Gaps <span class="print-tag ai">AI-generated</span></h3>
+        <p>${esc(tidy(report.uncertainty))}</p>
+      </div>` : ""}
+  ` : `<p class="print-muted">No root cause report was generated for this incident.${p.uncertainty ? ` ${esc(tidy(p.uncertainty))}` : ""}</p>`;
+
+  const findingsSection = findings.length ? `
+    <div class="print-subsection">
+      <h3>Specialist Agent Findings <span class="print-tag ai">AI-generated findings</span></h3>
+      ${findings.map((f) => {
+        const d = f.payload?.finding || {};
+        const obs = (d.observations || []).map((o) => `<li>${esc(tidy(o.statement))}</li>`).join("");
+        const sym = (d.symptoms || []).map((x) => tidy(x?.statement ?? x)).filter(Boolean);
+        return `<div class="print-card">
+          <div class="print-card-head">
+            <strong>${esc(f.payload?.specialist || "Agent")} · ${esc(layerName(f.payload?.layer))}: ${esc(titleCase(d.error_type || "finding"))}</strong>
+            <span class="print-muted">Severity: ${esc(titleCase(f.payload?.severity || "unknown"))} · Confidence: ${esc(confidence(d.confidence))}</span>
+          </div>
+          ${obs ? `<ul class="print-list">${obs}</ul>` : ""}
+          ${sym.length ? `<p class="print-muted">Symptoms: ${esc(sym.join("; "))}</p>` : ""}
+        </div>`;
+      }).join("")}
+    </div>` : "";
+
+  const timelineSection = timelineItems.length ? `
+    <table>
+      <colgroup><col style="width:18%"><col style="width:82%"></colgroup>
+      <thead><tr><th>Time (UTC)</th><th>Event Summary</th></tr></thead>
+      <tbody>${timelineItems.map((t) => `<tr><td class="mono">${formatTimeSec(t.timestamp)}</td><td>${esc(tidy(t.summary))}</td></tr>`).join("")}</tbody>
+    </table>` : '<p class="print-muted">No timeline entries recorded.</p>';
+
+  const fixesSection = fixes.length ? `
+    <table>
+      <colgroup><col style="width:14%"><col style="width:14%"><col style="width:32%"><col style="width:28%"><col style="width:12%"></colgroup>
+      <thead><tr><th>Type</th><th>Layer</th><th>Action</th><th>Rationale</th><th>Review</th></tr></thead>
+      <tbody>${fixes.map(({ fix, key }) => {
+        const decision = decisions[key] ? titleCase(decisions[key]) : "Pending";
+        return `<tr>
+          <td>${esc(titleCase(fix.kind || "action"))}</td>
+          <td>${esc(layerName(fix.layer))}</td>
+          <td>${esc(tidy(fix.action))}</td>
+          <td>${esc(tidy(fix.rationale) || "—")}</td>
+          <td>${esc(decision)}</td>
+        </tr>`;
+      }).join("")}</tbody>
+    </table>` : '<p class="print-muted">No remediation actions recommended.</p>';
+
+  const evidenceSection = events.length ? `
+    <table>
+      <colgroup><col style="width:15%"><col style="width:14%"><col style="width:11%"><col style="width:18%"><col style="width:42%"></colgroup>
+      <thead><tr><th>Time (UTC)</th><th>Layer</th><th>Severity</th><th>Source / Host</th><th>Message</th></tr></thead>
+      <tbody>${events.map((e) => {
+        const ep = e.payload || {};
+        const target = ep.pod_id || ep.database_id || ep.vm_id || ep.host_id || ep.service || "—";
+        return `<tr>
+          <td class="mono">${formatTimeSec(ep.timestamp)}</td>
+          <td>${esc(layerName(ep.layer))}</td>
+          <td>${esc(titleCase(ep.severity || "unknown"))}</td>
+          <td class="mono">${esc(target)}</td>
+          <td>${esc(tidy(ep.message || ep.event_id || "—"))}</td>
+        </tr>`;
+      }).join("")}</tbody>
+    </table>` : '<p class="print-muted">No supporting evidence events recorded.</p>';
+
+  return `<article class="print-report" id="print-report" aria-hidden="true">
+    <header class="print-header">
+      <div class="print-brand">RootTrace Incident Report${isExample ? " · Saved Example" : ""}</div>
+      <h1>${esc(title)}</h1>
+    </header>
+    <section class="print-disclaimer" role="note">
+      <strong>Investigative Assessment Disclaimer:</strong>
+      Root cause hypotheses and AI-generated explanations are investigative assessments, not confirmed facts. They should be validated by an engineer against the supporting evidence.
+    </section>
+    <section class="print-section">
+      <div class="print-section-head"><h2>Incident Details</h2></div>
+      ${basicDetails}
+    </section>
+    <section class="print-section">
+      <div class="print-section-head"><h2>Executive Summary</h2><span class="print-tag ai">AI-generated summary</span></div>
+      <p>${esc(execSummary)}</p>
+    </section>
+    <section class="print-section">
+      <div class="print-section-head"><h2>Severity &amp; Business Impact</h2><span class="print-tag observed">Observed metrics</span></div>
+      <p>${esc(impact.sentence)}</p>
+      ${impactDetails}
+    </section>
+    <section class="print-section">
+      <div class="print-section-head"><h2>Root Cause Analysis</h2><span class="print-tag hypothesis">Hypothesis &amp; AI findings</span></div>
+      ${rcaSection}
+      ${findingsSection}
+    </section>
+    <section class="print-section">
+      <div class="print-section-head"><h2>Incident Timeline</h2><span class="print-tag observed">Timeline</span></div>
+      ${timelineSection}
+    </section>
+    <section class="print-section">
+      <div class="print-section-head"><h2>Recommended Fixes &amp; Remediation Actions</h2><span class="print-tag action">Recommended actions</span></div>
+      ${fixesSection}
+    </section>
+    <section class="print-section">
+      <div class="print-section-head"><h2>Supporting Evidence</h2><span class="print-tag observed">Observed evidence</span></div>
+      ${evidenceSection}
+    </section>
+  </article>`;
+}
+
 async function renderIncident(id) {
   app.innerHTML = pageHead([["RootTrace", "#/"], ["Incidents", "#/incidents"], ["Incident"]], "Incident") + loading();
   const example = id === "example" ? await loadExample() : null;
@@ -635,7 +811,7 @@ async function renderIncident(id) {
   const components = [...new Set((p.affected_components || []).map((c) => c.component_id))];
   const culprit = report?.root_cause_component?.component_id;
   const title = culprit ? `${layerName(report.root_cause_layer)} problem on ${culprit}` : report && components.length ? `Incident on ${components.slice(0, 3).join(", ")}` : summaryOf(p);
-  const download = report ? `<button class="btn" data-download="json">Download JSON</button>${report.markdown ? '<button class="btn" data-download="md">Download Markdown</button>' : ""}` : "";
+  const download = `${report ? `<button class="btn" data-download="json">Download JSON</button>${report.markdown ? '<button class="btn" data-download="md">Download Markdown</button>' : ""}` : ""}<button type="button" class="btn" data-download="pdf">Download PDF</button>`;
   const replay = p.dataset_id ? '<button class="btn" id="replay">Replay analysis</button>' : "";
   const win = p.time_window || {};
   const impact = incidentImpact(p, data.events, win);
@@ -781,11 +957,17 @@ async function renderIncident(id) {
     `${when(win.start || p.timestamp)}${win.end ? ` to ${when(win.end, false)}` : ""} UTC`,
     esc(impact.sentence.replace(/\.$/, "")),
   ].map((fact) => `<span>${fact}</span>`).join("");
+  const buildPrintReport = () => renderPrintReport({ id, title, p, report, data, impact, review, fixes, decisions, isExample: Boolean(example) });
+  const syncPrintReport = () => {
+    const existing = document.getElementById("print-report");
+    if (existing) existing.outerHTML = buildPrintReport();
+  };
   app.innerHTML = pageHead([["RootTrace", "#/"], ["Incidents", "#/incidents"], [title]], title, `<span class="facts">${facts}</span>`, `${download}${example ? "" : replay}`) +
     (example ? `<div class="alert info">${ICON.info}<div><b>Saved example, not a live analysis</b>A real RootTrace result for the made-up sample incident, saved on ${esc(when(example.analyzed_at))} UTC. No AI is running now.</div></div>` : "") +
     `<div class="workspace"><div class="trace">${failureMap()}
       <section class="data"><div class="tabs" role="tablist">${tabs.map(([key, label], i) => `<button role="tab" data-tab="${key}" aria-selected="${i === 0}">${esc(label)}</button>`).join("")}</div><div class="tab-panel" id="data-panel">${panels[tabs[0][0]]()}</div></section></div>
-      <aside class="cause" id="panel" aria-label="Root cause and fixes">${panels.cause()}</aside></div>`;
+      <aside class="cause" id="panel" aria-label="Root cause and fixes">${panels.cause()}</aside></div>` +
+    buildPrintReport();
   const dataPanel = document.getElementById("data-panel");
   let current = null;
   const markLine = (eventId, scroll = true) => {
@@ -835,6 +1017,7 @@ async function renderIncident(id) {
     }
     const summaryEl = document.getElementById("review-summary");
     if (summaryEl) summaryEl.textContent = reviewSummaryText(review, alternatives.length);
+    syncPrintReport();
   });
   panel.addEventListener("click", (event) => {
     const button = event.target.closest("[data-fix-decision]");
@@ -849,6 +1032,7 @@ async function renderIncident(id) {
       // Keep the current decision visible even if storage is unavailable.
     }
     panel.innerHTML = panels.cause();
+    syncPrintReport();
   });
   app.querySelectorAll("[data-tab]").forEach((button) => button.addEventListener("click", () => {
     app.querySelectorAll("[data-tab]").forEach((b) => b.setAttribute("aria-selected", String(b === button)));
@@ -857,6 +1041,19 @@ async function renderIncident(id) {
   }));
 
   app.querySelectorAll("[data-download]").forEach((button) => button.addEventListener("click", () => {
+    if (button.dataset.download === "pdf") {
+      syncPrintReport();
+      const prevTitle = document.title;
+      const safeId = String(p.incident_id || id || "incident").replace(/[^a-zA-Z0-9._-]+/g, "-");
+      document.title = `RootTrace-${safeId}`;
+      try {
+        window.print();
+      } finally {
+        document.title = prevTitle;
+      }
+      return;
+    }
+    if (!report) return;
     const json = button.dataset.download === "json";
     const blob = new Blob([json ? JSON.stringify(report, null, 2) : report.markdown], { type: json ? "application/json" : "text/markdown" });
     const link = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: `rca-report.${json ? "json" : "md"}` });
