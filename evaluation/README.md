@@ -20,7 +20,7 @@ expose token usage, so those cells are `N/A`. No Gemini request is made unless `
 model can be changed with `GEMINI_MODEL` or `--model`; RootTrace requires its usual Qwen specialist and main-RCA
 provider configuration. The baseline spaces requests by six seconds by default (`--request-interval-seconds` can
 change this) and retries HTTP 429 responses at most twice, honoring `Retry-After` when supplied and otherwise using
-bounded exponential backoff. A depleted daily/project quota will still fail until it resets; rerun the comparison
+bounded exponential backoff. It never waits longer than 60 seconds for one retry. A depleted daily/project quota will still fail until it resets; rerun the comparison
 after quota is available. The benchmark can incur provider charges when those credentials are configured.
 
 The baseline is one Gemini request containing the raw JSONL and a request for JSON output. It does not call RootTrace,

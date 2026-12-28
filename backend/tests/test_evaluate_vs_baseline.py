@@ -136,6 +136,21 @@ def test_gemini_stops_after_bounded_rate_limit_retries(monkeypatch: Any) -> None
     assert result.failure == "Gemini API returned HTTP 429"
 
 
+def test_gemini_does_not_wait_hours_for_a_daily_quota(monkeypatch: Any) -> None:
+    delays: list[float] = []
+
+    def daily_quota_used(*_: object, **__: object) -> None:
+        raise HTTPError("https://example.test", 429, "rate limited", {"Retry-After": "80656"}, None)
+
+    monkeypatch.setattr(evaluation, "urlopen", daily_quota_used)
+    monkeypatch.setattr(evaluation.time, "sleep", delays.append)
+
+    result = evaluation.run_gemini_baseline(evaluation.load_scenarios()[0], "test-key", "gemini-test", 10)
+
+    assert delays == []
+    assert result.failure == "Gemini API returned HTTP 429"
+
+
 def test_gemini_scenario_requests_are_spaced(monkeypatch: Any) -> None:
     scenarios = evaluation.load_scenarios()
     delays: list[float] = []

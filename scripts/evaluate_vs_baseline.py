@@ -128,6 +128,10 @@ def _parse_gemini_response(payload: dict[str, Any]) -> tuple[str, str, int | Non
     )
 
 
+# A used-up daily quota can ask for a wait of many hours; report that failure instead of hanging.
+MAX_RATE_LIMIT_WAIT_SECONDS = 60.0
+
+
 def run_gemini_baseline(
     scenario: Scenario,
     api_key: str | None,
@@ -171,6 +175,8 @@ def run_gemini_baseline(
                 delay = float(retry_after) if retry_after is not None else retry_backoff_seconds * (2**attempt)
             except ValueError:
                 delay = retry_backoff_seconds * (2**attempt)
+            if delay > MAX_RATE_LIMIT_WAIT_SECONDS:
+                return _failure("Gemini API returned HTTP 429", started)
             time.sleep(max(0.0, delay))
             continue
         except (URLError, TimeoutError, OSError):
