@@ -183,7 +183,9 @@ def _swap_code(incoming: Path) -> None:
     for old in APP.iterdir():
         if old.name in KEPT:
             continue
-        if old.is_dir() and not old.is_symlink():
+        if old.is_junction():
+            old.rmdir()  # Remove the Windows junction, never its target.
+        elif old.is_dir() and not old.is_symlink():
             shutil.rmtree(old)
         else:
             old.unlink()
@@ -280,7 +282,10 @@ def main() -> int:
     commands.add_parser("history", help="print every change record")
     commands.add_parser("stop", help="stop the shop and keep its data")
     args = parser.parse_args()
-    signal.signal(signal.SIGTERM, lambda _signal, _frame: sys.exit(143))  # leave through the lock's cleanup
+    # Exit through the deployment record and lock cleanup on a graceful interruption.
+    signal.signal(signal.SIGTERM, lambda signum, _frame: sys.exit(128 + signum))
+    if os.name == "nt":
+        signal.signal(signal.SIGBREAK, lambda signum, _frame: sys.exit(128 + signum))
     ports = {name: port + args.port_offset for name, port in SERVICES.items()}
     try:
         if args.command == "history":

@@ -1,5 +1,7 @@
 import json
+import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -92,7 +94,18 @@ def test_a_crashed_start_is_recorded_and_saved_data_is_kept(monkeypatch: pytest.
         monkeypatch.setattr(deploy, name, path)
     (app / "data").mkdir(parents=True)
     (app / "data" / "shop.sqlite3").write_text("orders", encoding="utf-8")
-    (app / "order-data").symlink_to(app / "data", target_is_directory=True)
+    alias = app / "order-data"
+    try:
+        alias.symlink_to(app / "data", target_is_directory=True)
+    except OSError as error:
+        if os.name != "nt" or error.winerror != 1314:
+            raise
+        # NTFS directory junctions need no symbolic-link privilege.
+        import _winapi
+
+        _winapi.CreateJunction(str(app / "data"), str(alias))
+        assert alias.is_junction()
+    assert alias.samefile(app / "data")
     good = version(1, "a" * 40)
     (tmp_path / "changes.jsonl").write_text(json.dumps(good) + "\n", encoding="utf-8")
     monkeypatch.setattr(deploy, "_changes", lambda _previous, _commit: ([], []))
@@ -103,7 +116,7 @@ def test_a_crashed_start_is_recorded_and_saved_data_is_kept(monkeypatch: pytest.
     monkeypatch.setattr(deploy, "_start", cannot_start)
     assert deploy.deploy("HEAD", {})["healthy"] is False
     assert deploy.rollback_target(deploy.records()) == good
-    assert not (app / "order-data").exists()
+    assert not os.path.lexists(alias)
     assert (app / "data" / "shop.sqlite3").read_text(encoding="utf-8") == "orders"
 
 
@@ -195,16 +208,28 @@ def test_bad_deployment_is_recorded_and_rolled_back_without_losing_orders(tmp_pa
         assert broken.returncode == 1 and "did not start" in broken.stderr
         assert run("rollback").returncode == 0
         assert order() == 201
+        assert saved_orders() == 4
         assert len(run("history").stdout.splitlines()) == 5
 
         lock = lab / ".deploy" / "lock"
-        interrupted = subprocess.Popen([sys.executable, "scripts/deploy.py", "--port-offset", str(offset), "deploy"], cwd=lab)
+        interrupted = subprocess.Popen(
+            [sys.executable, "scripts/deploy.py", "--port-offset", str(offset), "deploy"], cwd=lab,
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+        )
         deadline = time.monotonic() + 20
         while not lock.exists() and time.monotonic() < deadline:
             time.sleep(0.01)
-        interrupted.terminate()
-        assert interrupted.wait(timeout=30) == 143
+        assert lock.exists(), "the deployment must own the lock before interruption"
+        if os.name == "nt":
+            # terminate() uses TerminateProcess and cannot run Python finally blocks.
+            interrupted.send_signal(signal.CTRL_BREAK_EVENT)
+            expected = 128 + signal.SIGBREAK
+        else:
+            interrupted.terminate()
+            expected = 143
+        assert interrupted.wait(timeout=30) == expected
         assert not lock.exists(), "an interrupted deployment must not block the next one"
+        assert saved_orders() == 4
     finally:
         stopped = run("stop")
     assert stopped.returncode == 0, stopped.stderr
