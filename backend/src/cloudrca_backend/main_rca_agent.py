@@ -116,7 +116,7 @@ def load_main_rca_runtime_config(settings: Settings, environ: Mapping[str, str])
             timeout_seconds=_number(environ, "CLOUDRCA_MAIN_RCA_TIMEOUT_SECONDS", 60),
             max_events=_integer(environ, "CLOUDRCA_MAIN_RCA_MAX_EVENTS", 100),
             max_prompt_characters=_integer(environ, "CLOUDRCA_MAIN_RCA_MAX_PROMPT_CHARACTERS", 50_000),
-            max_repair_attempts=_integer(environ, "CLOUDRCA_MAIN_RCA_MAX_REPAIR_ATTEMPTS", 1),
+            max_repair_attempts=_integer(environ, "CLOUDRCA_MAIN_RCA_MAX_REPAIR_ATTEMPTS", 2),
             max_retries=_integer(environ, "CLOUDRCA_MAIN_RCA_MAX_RETRIES", 2),
             retry_backoff_seconds=_number(environ, "CLOUDRCA_MAIN_RCA_RETRY_BACKOFF_SECONDS", 1.0),
             prompt_version=environ.get("CLOUDRCA_MAIN_RCA_PROMPT_VERSION", "main-rca-v2").strip(),
@@ -347,6 +347,9 @@ def build_main_rca_prompt(request: MainRcaRequest, prompt_version: str) -> str:
     """Build bounded, canonical context; correlation edges are candidates, not causes."""
     events, series, event_summary = _summarize_events(request)
     recovered = recovered_errors(request.events)
+    for listed in events:
+        if cleared := recovered.get(str(listed["event_id"])):
+            listed["cleared_by"] = cleared.recovered_at.isoformat().replace("+00:00", "Z")
     payload = {
         "incident": _compact_incident(request),
         "events": events,
@@ -481,8 +484,10 @@ def validate_main_rca_report(raw: str, request: MainRcaRequest, config: Speciali
     )
     if cleared:
         raise MainRcaValidationError(
-            "a causal_chain cause is listed in recovered_errors: it had cleared before the effect began, so it is not "
-            "the root cause; explain the failure from the evidence at the time it began", cleared
+            "these causal_chain causes are in recovered_errors and had cleared before their effect began: "
+            f"{', '.join(sorted({edge.cause_id for edge in report.causal_chain if edge.cause_id in recovered}))}. Remove those "
+            "edges and do not name these errors in probable_root_cause; explain the failure from the events at the time it began",
+            cleared,
         )
     components = {item.component_id for item in request.incident.affected_components}
     if report.root_cause_component.component_id not in components:
@@ -551,6 +556,7 @@ class MainRcaAgent:
         self, request: MainRcaRequest, config: SpecialistRuntimeConfig, correlation_id: str, started: float
     ) -> MainRcaResult:
         repairs, usage, session_id = 0, TokenUsage(), None
+        problems: list[str] = []  # every rejection so far, so fixing one mistake does not bring back another
         prompt = build_main_rca_prompt(request, config.prompt_version)
         if len(prompt) > config.max_prompt_characters:
             raise MainRcaError(SpecialistFailureCode.CONTEXT_LIMIT, "main RCA prompt exceeds configured context limit")
@@ -585,10 +591,11 @@ class MainRcaAgent:
                         if repairs >= config.max_repair_attempts:
                             raise MainRcaError(SpecialistFailureCode.INVALID_OUTPUT, str(exc)) from exc
                         repairs += 1
+                        problems.append(_excerpt(str(exc)))
                         current = _repair_prompt(
                             prompt,
                             _excerpt(response.text),
-                            _excerpt(str(exc)),
+                            " | ".join(problems),
                             config.prompt_version,
                             "RCAReport",
                         )

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +13,7 @@ from cloudrca_backend.anomaly_signals import recovered_errors
 from cloudrca_backend.contracts import NormalizedEvent
 from cloudrca_backend.main_rca_agent import MainRcaAgent, MainRcaRequest, build_main_rca_prompt
 from cloudrca_backend.normalization import normalize_file
+from cloudrca_backend.specialist_runtime import JCodeResponse, JCodeSession, SpecialistRuntimeConfig
 from test_main_rca_agent import Transport, config, report
 from test_main_rca_agent import request as base_request
 
@@ -85,6 +88,31 @@ def test_the_prompt_lists_recovered_errors_only_when_there_are_some(tmp_path: Pa
     incident, old, _ = outage(tmp_path)
     prompt = build_main_rca_prompt(incident, "v")
     assert "7. recovered_errors" in prompt
-    [listed] = json.loads(prompt.split("\nINPUT=")[1])["recovered_errors"]
+    payload = json.loads(prompt.split("\nINPUT=")[1])
+    [listed] = payload["recovered_errors"]
+    assert {item["event_id"]: item.get("cleared_by") for item in payload["events"]}[old] == "2026-12-28T18:00:20Z"
+    assert sum("cleared_by" in item for item in payload["events"]) == 1
     assert listed == {"event_id": old, "recovered_at": "2026-12-28T18:00:20Z", "clean_requests": 4}
     assert "recovered_errors" not in build_main_rca_prompt(base_request(), "v")
+
+
+def test_each_repair_repeats_every_earlier_mistake(tmp_path: Path) -> None:
+    incident, old, new = outage(tmp_path)
+    prompts: list[str] = []
+
+    class Recording(Transport):
+        @contextmanager
+        def session(self, runtime_config: SpecialistRuntimeConfig, correlation_id: str) -> Iterator[JCodeSession]:
+            with super().session(runtime_config, correlation_id) as inner:
+                class Spy:
+                    def complete(self, prompt: str, timeout_seconds: float) -> JCodeResponse:
+                        prompts.append(prompt)
+                        return inner.complete(prompt, timeout_seconds)
+                yield Spy()
+
+    runtime = config().model_copy(update={"max_repair_attempts": 2})
+    result = MainRcaAgent(runtime, Recording([report("unknown"), blaming(old, new), report()])).analyze(incident)
+    assert result.metadata.repair_count == 2
+    first, second = (prompt.split("INVALID_RESPONSE=")[0] for prompt in prompts[1:])
+    assert "outside the supplied context" in first and "recovered_errors" not in first
+    assert "outside the supplied context" in second and old in second
