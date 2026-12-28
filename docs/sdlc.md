@@ -25,7 +25,7 @@ flowchart LR
 | 6. Monitor | CloudWatch logs and alarm | [#76](https://github.com/Dhatri-V/RootTrace/pull/76) | Done |
 | 7a. Find the cause | RootTrace agents and evidence checks | [#77](https://github.com/Dhatri-V/RootTrace/pull/77), [#78](https://github.com/Dhatri-V/RootTrace/pull/78) | Done |
 | 7b. Find the commit | Fixed matching rules | [#80](https://github.com/Dhatri-V/RootTrace/pull/80) | In progress |
-| 7c. Roll back after approval | RootTrace and the shop's deploy tool | [#79](https://github.com/Dhatri-V/RootTrace/pull/79) | In progress |
+| 7c. Roll back after approval | RootTrace and the shop's deploy tool | [#79](https://github.com/Dhatri-V/RootTrace/pull/79), [the demo on AWS](#one-failure-from-start-to-finish) | Done |
 | 7d. Open a fix pull request | GitHub | [#40](https://github.com/Dhatri-V/RootTrace/issues/40) | Planned |
 | 8a. Incident history | OLAP tables | [#69](https://github.com/Dhatri-V/RootTrace/issues/69) | Planned |
 | 8b. Measure accuracy | Evaluation scenarios | [Scenarios](../evaluation/README.md) are ready, results are not ([#34](https://github.com/Dhatri-V/RootTrace/issues/34)) | In progress |
@@ -67,7 +67,7 @@ The shop sends its logs to CloudWatch. An alarm fires when three orders fail wit
 
 - **Checked, not trusted:** a report that cites unknown evidence is rejected. So is one that blames an error that had already cleared. The AI must correct it, or the analysis fails.
 - **Real example:** on 28 December we stopped the orders service on AWS. The AI first blamed old out-of-stock errors. RootTrace rejected that, and the accepted report named the orders service refusing connections. It took two corrections.
-- **Approved rollback (#79):** fixed rules decide if a rollback is safe, one engineer approves, and test orders before and after show whether the shop recovered.
+- **Approved rollback (#79):** fixed rules decide if a rollback is safe, one person approves, and test orders before and after show whether the shop recovered. There is no login yet, so RootTrace must stay on a trusted network ([#36](https://github.com/Dhatri-V/RootTrace/issues/36)).
 
 ## 8. Learn
 
@@ -78,11 +78,22 @@ The incident history will show which fix worked for which error. The evaluation 
 1. A developer merges a bad commit. The pipeline deploys it and records the commit.
 2. Orders fail with a 503, and the CloudWatch alarm fires.
 3. RootTrace collects the logs and reports the cause with evidence.
-4. It names the suspected commit and shows the changed lines (#80, in progress).
-5. An engineer approves the rollback. Test orders go from failed to saved (#79, in progress).
+4. It shows the deployment that matches the failure, with its commit and author. Showing the changed lines is in progress (#80).
+5. An engineer approves the rollback. Test orders go from failed to saved.
 6. RootTrace opens a fix pull request, which goes back to step 1 as a good commit (#40, planned).
 
-Steps 2 and 3 were run on AWS by stopping a service. Steps 1 and 5 were run together on a laptop with a real bad commit and a scripted AI answer. The whole chain has not been run in one go yet.
+**Steps 1 to 5 were run in one go on AWS with the real AI on 28 December 2026:**
+
+| Time (UTC) | What happened |
+| --- | --- |
+| 21:29:00 | [A deliberately bad commit](https://github.com/Dhatri-V/RootTrace/pull/82) is merged. It passed the shop's tests, but it uses a database column that the live shop does not have |
+| 21:30:32 | [GitHub has deployed it](https://github.com/Dhatri-V/RootTrace/actions/workflows/shop.yml), and orders start to fail |
+| 21:31:23 | The CloudWatch alarm fires, and RootTrace starts by itself |
+| About a minute later | The report names the missing column in the orders service. RootTrace had sent the first answer back because two required sections were missing |
+| 21:35:59 | The rollback is approved, after all four safety checks passed |
+| 21:36:21 | Recovered: three test orders failed before the rollback, and three were saved after it |
+
+The approval was given by an AI assistant for the team, and is recorded that way. The bad commit was then [undone in `main`](https://github.com/Dhatri-V/RootTrace/pull/83) by hand, because step 6 is not built yet. This is one successful run, not a measure of accuracy.
 
 ## Horizontal scaling
 
