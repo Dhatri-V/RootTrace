@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 
 from .contracts import NormalizedEvent, Severity
 
@@ -100,3 +101,40 @@ def event_signals(event: NormalizedEvent) -> list[AnomalySignal]:
 def anomaly_signals(events: Iterable[NormalizedEvent]) -> tuple[AnomalySignal, ...]:
     """Every deterministic signal in the events, in event order."""
     return tuple(signal for event in events for signal in event_signals(event))
+
+
+@dataclass(frozen=True, slots=True)
+class RecoveredError:
+    recovered_at: datetime
+    clean_requests: int
+
+
+def recovered_errors(events: Iterable[NormalizedEvent]) -> dict[str, RecoveredError]:
+    """Application errors that had already cleared, keyed by event ID.
+
+    Proof is a later request window on the same service and route with traffic, no 5xx, and no logged error. An error
+    whose message returns after that window has not cleared. Without such proof an error is simply not listed.
+    """
+    errors: dict[tuple[str | None, ...], list[NormalizedEvent]] = {}
+    windows: dict[tuple[str | None, ...], list[tuple[datetime, datetime, object, int]]] = {}
+    for event in sorted(events, key=lambda item: item.timestamp):
+        kind, key = event.metadata.get("record_kind"), (event.service, event.vm_id, event.pod_id)
+        raw = event.metadata.get("source_attributes")
+        attributes: dict[str, object] = dict(raw) if isinstance(raw, dict) else {}
+        if kind == "app.error":
+            errors.setdefault(key, []).append(event)
+        elif kind == "app.request_summary" and event.service:
+            seconds, requests = _number(attributes, "window_seconds"), _number(attributes, "request_count")
+            if seconds and requests and _number(attributes, "error_5xx_count") == 0:
+                end = event.timestamp + timedelta(seconds=seconds)
+                windows.setdefault(key, []).append((event.timestamp, end, attributes.get("route"), int(requests)))
+    found: dict[str, RecoveredError] = {}
+    for component, logged in errors.items():
+        clean = [item for item in windows.get(component, []) if not any(item[0] <= error.timestamp < item[1] for error in logged)]
+        for error in logged:
+            raw = error.metadata.get("source_attributes")
+            route = raw.get("route") if isinstance(raw, dict) else None
+            after = [item for item in clean if item[0] > error.timestamp and route is not None and item[2] == route]
+            if after and not any(other.message == error.message and other.timestamp >= after[0][1] for other in logged):
+                found[error.event_id] = RecoveredError(after[0][1], sum(item[3] for item in after))
+    return found
