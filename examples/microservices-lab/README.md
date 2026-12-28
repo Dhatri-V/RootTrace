@@ -347,6 +347,21 @@ the configured model providers. To watch services you started yourself, run
 The computer name and home folder are removed before sending. Other personal data in your
 logs is not, and the watcher does not name the fault, so the model gets no hint.
 
+### Send logs continuously
+
+`scripts/send_live.py` sends new log records to RootTrace every few seconds. RootTrace starts an
+analysis by itself after 3 errors in a minute, at most once per five minutes for each app.
+
+1. Add a key to your gitignored `.env`, for example `CLOUDRCA_INGEST_KEYS=shop:<16 or more random characters>`,
+   and restart RootTrace.
+2. Set the same key for the sender as `ROOTTRACE_API_KEY`, then run:
+
+```sh
+.venv/bin/python examples/microservices-lab/scripts/send_live.py --logs <service log files>
+```
+
+Sending the same records twice is safe: RootTrace keeps only one copy.
+
 ## Troubleshooting and limitations
 
 - If a service cannot bind, check that its local port is free. The local service-crash

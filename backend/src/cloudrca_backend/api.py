@@ -7,7 +7,7 @@ import hashlib
 import json
 import os
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,7 +19,7 @@ import uvicorn
 from fastapi import BackgroundTasks, Body, FastAPI, File, Header, HTTPException, Request, Response, UploadFile
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import (
     Column,
     Engine,
@@ -39,10 +39,12 @@ from sqlalchemy import (
 )
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.pool import NullPool
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import RequestResponseEndpoint
 
 from .blob_store import BlobStore, blob_store_from_env
 from .job_queue import JobQueue
+from .live_intake import MAX_BATCH_BYTES, MAX_BATCH_RECORDS, LiveIntake, app_for_key, load_intake_keys, utc_now
 
 logger = structlog.get_logger(__name__)
 SCHEMA_VERSION = 2
@@ -90,6 +92,18 @@ class Artifact(BaseModel):
     job_id: str
     kind: ArtifactKind
     payload: dict[str, object]
+
+
+class LogBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    records: list[dict[str, Any]] = Field(min_length=1, max_length=MAX_BATCH_RECORDS)
+
+
+class LogReceipt(BaseModel):
+    accepted: int
+    duplicates: int
+    rejected: int
+    analysis_job_id: str | None = None
 
 
 class Upload(BaseModel):
@@ -443,9 +457,12 @@ def create_app(
     provider_ready: CapabilityProbe = configured_provider,
     queue: JobQueue | None = None,
     blobs: BlobStore | None = None,
+    ingest_keys: Mapping[str, str] | None = None,
+    clock: Callable[[], datetime] = utc_now,
 ) -> FastAPI:
     """With ``queue`` set, jobs go to the queue for the worker service instead of running inside the API."""
     repository = JobRepository(database, blobs)
+    intake = LiveIntake(repository.engine)
     app = FastAPI(title="CloudRCA API", version="1.0.0")
 
     def dispatch(job_id: str, tasks: BackgroundTasks) -> None:
@@ -499,6 +516,36 @@ def create_app(
             return repository.create_dataset(file.filename or "upload", await file.read(), idempotency_key)
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from None
+
+    def receive_batch(sender: str, records: list[dict[str, Any]], tasks: BackgroundTasks) -> LogReceipt:
+        with intake.lock:
+            now, job_id = clock(), None
+            received = intake.receive(sender, records, now)
+            content = intake.due(sender, now)
+            if content is not None:
+                dataset = repository.create_dataset("live.jsonl", content, None)
+                job_id = repository.analysis_request(dataset.dataset_id, None).job_id
+                dispatch(job_id, tasks)
+                intake.started(sender, now)
+                logger.info("live_analysis_started", app=sender, job_id=job_id)
+        return LogReceipt(accepted=received.accepted, duplicates=received.duplicates, rejected=received.rejected, analysis_job_id=job_id)
+
+    @app.post("/api/v1/logs", status_code=202, response_model=LogReceipt)
+    async def receive_logs(request: Request, tasks: BackgroundTasks, x_api_key: str | None = Header(default=None)) -> LogReceipt:
+        """Accept one small batch of live records from an app that has a key."""
+        sender = app_for_key(ingest_keys or {}, x_api_key)
+        if sender is None:  # checked before the body is read
+            raise HTTPException(status_code=401, detail="missing or wrong X-API-Key")
+        body = bytearray()
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > MAX_BATCH_BYTES:
+                raise HTTPException(status_code=413, detail="batch exceeds 1 MiB")
+        try:
+            batch = LogBatch.model_validate_json(bytes(body))
+        except ValidationError:
+            raise HTTPException(status_code=422, detail=f"send {{\"records\": [...]}} with 1 to {MAX_BATCH_RECORDS} JSON objects") from None
+        return await run_in_threadpool(receive_batch, sender, batch.records, tasks)
 
     @app.get("/api/v1/datasets/{dataset_id}/validation", response_model=dict[str, object])
     def validation_summary(dataset_id: str) -> dict[str, object]:
@@ -638,9 +685,9 @@ def main() -> None:
     if queue_url:
         from .job_queue import SqsJobQueue
 
-        uvicorn.run(create_app(database, queue=SqsJobQueue(queue_url), blobs=blob_store_from_env()), host=host, port=port)
+        uvicorn.run(create_app(database, queue=SqsJobQueue(queue_url), blobs=blob_store_from_env(), ingest_keys=load_intake_keys(os.environ)), host=host, port=port)
         return
     from .pipeline import build_production_pipeline
 
     runner = build_production_pipeline(JobRepository(database).dataset_content)
-    uvicorn.run(create_app(database, runner), host=host, port=port)
+    uvicorn.run(create_app(database, runner, ingest_keys=load_intake_keys(os.environ)), host=host, port=port)
