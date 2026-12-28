@@ -18,9 +18,11 @@ if [ "$action" = deploy ]; then
     echo "Only commits that are on main can be deployed." >&2
     exit 1
   fi
-  as_shop git checkout -q --detach "$commit"
+  # The deploy tool always comes from main, so an old or broken commit cannot bring its own.
+  as_shop git checkout -q --detach origin/main
   # shortcut: rollback keeps the newer packages, reinstall there once requirements.txt starts changing
-  as_shop "$python" -m pip install -q --disable-pip-version-check -r requirements.txt
+  # The whole pipe runs as shop: a pipe opened by root cannot be reopened through /dev/stdin.
+  as_shop bash -o pipefail -c 'git show "$1:./requirements.txt" | "$2" -m pip install -q --disable-pip-version-check -r /dev/stdin' _ "$commit" "$python"
 fi
 
 export SHOP_GATEWAY_HOST=0.0.0.0

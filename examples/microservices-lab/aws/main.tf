@@ -28,6 +28,12 @@ variable "repository" {
   default     = "Dhatri-V/RootTrace"
 }
 
+variable "github_subject" {
+  description = "The repository's identity in GitHub sign-ins: sub_claim_prefix from `gh api repos/OWNER/NAME/actions/oidc/customization/sub`"
+  type        = string
+  default     = "repo:Dhatri-V@241341103/RootTrace@1494008118"
+}
+
 variable "create_github_provider" {
   description = "An AWS account holds one GitHub identity provider. Set to false when it already has one."
   type        = bool
@@ -232,7 +238,7 @@ resource "aws_iam_role" "deploy" {
       Principal = { Federated = local.provider }
       Condition = { StringEquals = {
         "${local.github_url}:aud" = "sts.amazonaws.com"
-        "${local.github_url}:sub" = "repo:${var.repository}:ref:refs/heads/main"
+        "${local.github_url}:sub" = "${var.github_subject}:ref:refs/heads/main"
       } }
     }]
   })
