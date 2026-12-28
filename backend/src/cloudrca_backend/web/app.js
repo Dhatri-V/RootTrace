@@ -384,7 +384,7 @@ function mountFailureMap(root, { payload, report, data, onSelect = () => {} }) {
   range.max = nodes.length;
 
   const draw = (animate = false) => {
-    const phone = canvas.clientWidth < 560, left = phone ? 92 : 148, right = 40;
+    const phone = canvas.clientWidth < 560, left = phone ? 108 : 148, right = 40;
     // Whole pixels, rounded down: a fraction too wide would show a scrollbar.
     width = Math.max(Math.floor(canvas.getBoundingClientRect().width), left + right + nodes.length * 30);
     let y = 0;
