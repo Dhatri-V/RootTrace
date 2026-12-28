@@ -19,6 +19,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 LAB = Path(__file__).resolve().parents[1]
 STATE = LAB / ".deploy"
@@ -84,10 +85,10 @@ def _command_line(pid: int) -> str:
     return subprocess.run(command, capture_output=True, text=True, check=False).stdout
 
 
-def _is_ours(name: str, pid: int) -> bool:
+def _is_ours(name: str, pid: int, port: int | None = None) -> bool:
     # Process IDs are reused, so check what is running before stopping it.
     command = _command_line(pid)
-    return f"{name}.app:app" in command and str(APP) in command
+    return f"{name}.app:app" in command and str(APP) in command and (port is None or f"--port {port} " in command)
 
 
 def stop() -> None:
@@ -113,10 +114,11 @@ def _in_use(port: int) -> bool:
         return probe.connect_ex(("127.0.0.1", port)) == 0
 
 
-def _ready(port: int) -> bool:
+def _ready(port: int, instance: str) -> bool:
+    """True when this exact start of the service answers, not another program on the same port."""
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/readyz", timeout=5) as response:
-            return bool(response.status == 200)
+            return bool(response.status == 200 and response.headers.get("X-Shop-Instance") == instance)
     except OSError:
         return False
 
@@ -138,11 +140,13 @@ def _start(ports: dict[str, int]) -> bool:
         "PYTHONDONTWRITEBYTECODE": "1",
     }
     pids: dict[str, int] = {}
+    instance = uuid4().hex
     for name, port in ports.items():
         command = [sys.executable, "-m", "uvicorn", f"{name}.app:app", "--app-dir", str(APP), "--host", "127.0.0.1"]
         with (APP / "logs" / f"{name}.jsonl").open("ab") as out, (APP / "logs" / f"{name}.err").open("ab") as err:
             process = subprocess.Popen(
-                [*command, "--port", str(port), "--no-access-log", "--log-level", "critical"],
+                [*command, "--port", str(port), "--no-access-log", "--log-level", "critical",
+                 "--header", f"X-Shop-Instance:{instance}"],
                 cwd=APP, env={**env, "SERVICE_NAME": name}, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
                 start_new_session=True,
             )
@@ -154,15 +158,14 @@ def _start(ports: dict[str, int]) -> bool:
             process.wait(timeout=10)
             raise DeployError(f"Could not record the {name} process, so it was stopped: {error}") from error
         deadline = time.monotonic() + 15
-        while not _ready(port):
+        while not _ready(port, instance):
             if process.poll() is not None or time.monotonic() > deadline:
                 return False
             time.sleep(0.2)
     return True
 
 
-def _replace_code(commit: str) -> None:
-    """Swap the code only. The new version is fully unpacked before the old one is removed."""
+def _unpack(commit: str) -> Path:
     incoming = STATE / "incoming"
     shutil.rmtree(incoming, ignore_errors=True)
     # Run from the lab folder, git archives only that folder.
@@ -170,11 +173,18 @@ def _replace_code(commit: str) -> None:
         archive.extractall(incoming, filter="data")
     if not all((incoming / name / "app.py").is_file() for name in SERVICES):
         raise DeployError(f"Commit {commit[:7]} does not contain the shop app.")
-    stop()
+    return incoming
+
+
+def _swap_code(incoming: Path) -> None:
     APP.mkdir(parents=True, exist_ok=True)
     for old in APP.iterdir():
-        if old.name not in KEPT:
-            shutil.rmtree(old) if old.is_dir() else old.unlink()
+        if old.name in KEPT:
+            continue
+        if old.is_dir() and not old.is_symlink():
+            shutil.rmtree(old)
+        else:
+            old.unlink()
     for new in incoming.iterdir():
         if new.name not in KEPT:
             shutil.move(new, APP / new.name)
@@ -184,27 +194,36 @@ def _replace_code(commit: str) -> None:
 def _release(commit: str, ports: dict[str, int], history: list[Record], extra: Record) -> Record:
     running = json.loads(PIDS.read_text(encoding="utf-8")) if PIDS.exists() else {}
     for name, port in ports.items():
-        if not (name in running and _is_ours(name, running[name])) and _in_use(port):
+        if not (name in running and _is_ours(name, running[name], port)) and _in_use(port):
             raise DeployError(f"Port {port} is used by something else. Stop it, or use --port-offset.")
     previous = history[-1]["commit"] if history else None
     files, services = _changes(previous, commit)
-    deployed_at = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    _replace_code(commit)
     record: Record = {
         "service": LAB.name,
         "version": f"v{len(history) + 1}",
         "commit": commit,
         "author": _git("log", "-1", "--format=%an", commit).decode().strip(),
         "summary": _git("log", "-1", "--format=%s", commit).decode().strip(),
-        "deployed_at": deployed_at,
+        "deployed_at": "",
         "files_changed": files,
         "services_changed": services,
         "previous_commit": previous,
         **extra,
-        "healthy": _start(ports),
+        "healthy": False,
     }
-    with RECORDS.open("a", encoding="utf-8") as file:
-        file.write(json.dumps(record) + "\n")
+    # Everything that can fail without touching the running shop happens before this point.
+    incoming = _unpack(commit)
+    record["deployed_at"] = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    stop()
+    try:
+        _swap_code(incoming)
+        record["healthy"] = _start(ports)
+    except (OSError, DeployError) as error:
+        print(error, file=sys.stderr)
+    finally:
+        # Even an interrupted switch is recorded, so that rollback knows the previous version is gone.
+        with RECORDS.open("a", encoding="utf-8") as file:
+            file.write(json.dumps(record) + "\n")
     return record
 
 
@@ -249,6 +268,7 @@ def main() -> int:
     commands.add_parser("history", help="print every change record")
     commands.add_parser("stop", help="stop the shop and keep its data")
     args = parser.parse_args()
+    signal.signal(signal.SIGTERM, lambda _signal, _frame: sys.exit(143))  # leave through the lock's cleanup
     ports = {name: port + args.port_offset for name, port in SERVICES.items()}
     try:
         if args.command == "history":

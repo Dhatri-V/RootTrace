@@ -3,6 +3,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -76,6 +77,34 @@ def test_stop_continues_when_a_service_has_just_exited(monkeypatch: pytest.Monke
     deploy._save_pids({"orders": 1, "gateway": 2})
     deploy.stop()
     assert not pids.exists()
+
+
+def test_a_service_on_other_ports_does_not_own_the_requested_port(monkeypatch: pytest.MonkeyPatch) -> None:
+    command = f"python -m uvicorn orders.app:app --app-dir {deploy.APP} --port 8001 --no-access-log"
+    monkeypatch.setattr(deploy, "_command_line", lambda _pid: command)
+    assert deploy._is_ours("orders", 1) and deploy._is_ours("orders", 1, 8001)
+    assert not deploy._is_ours("orders", 1, 8101)
+
+
+def test_a_crashed_start_is_recorded_and_saved_data_is_kept(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    app = tmp_path / "app"
+    for name, path in {"STATE": tmp_path, "APP": app, "RECORDS": tmp_path / "changes.jsonl", "PIDS": tmp_path / "pids.json"}.items():
+        monkeypatch.setattr(deploy, name, path)
+    (app / "data").mkdir(parents=True)
+    (app / "data" / "shop.sqlite3").write_text("orders", encoding="utf-8")
+    (app / "order-data").symlink_to(app / "data", target_is_directory=True)
+    good = version(1, "a" * 40)
+    (tmp_path / "changes.jsonl").write_text(json.dumps(good) + "\n", encoding="utf-8")
+    monkeypatch.setattr(deploy, "_changes", lambda _previous, _commit: ([], []))
+
+    def cannot_start(_ports: dict[str, int]) -> bool:
+        raise OSError("no more processes")
+
+    monkeypatch.setattr(deploy, "_start", cannot_start)
+    assert deploy.deploy("HEAD", {})["healthy"] is False
+    assert deploy.rollback_target(deploy.records()) == good
+    assert not (app / "order-data").exists()
+    assert (app / "data" / "shop.sqlite3").read_text(encoding="utf-8") == "orders"
 
 
 def test_bad_deployment_is_recorded_and_rolled_back_without_losing_orders(tmp_path: Path) -> None:
@@ -161,6 +190,15 @@ def test_bad_deployment_is_recorded_and_rolled_back_without_losing_orders(tmp_pa
         assert run("rollback").returncode == 0
         assert order() == 201
         assert len(run("history").stdout.splitlines()) == 5
+
+        lock = lab / ".deploy" / "lock"
+        interrupted = subprocess.Popen([sys.executable, "scripts/deploy.py", "--port-offset", str(offset), "deploy"], cwd=lab)
+        deadline = time.monotonic() + 20
+        while not lock.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        interrupted.terminate()
+        assert interrupted.wait(timeout=30) == 143
+        assert not lock.exists(), "an interrupted deployment must not block the next one"
     finally:
         stopped = run("stop")
     assert stopped.returncode == 0, stopped.stderr
