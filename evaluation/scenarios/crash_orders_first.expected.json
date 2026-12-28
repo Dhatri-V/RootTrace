@@ -1,0 +1,12 @@
+{
+  "scenario_id": "crash_orders_first",
+  "description": "A bounded Orders service crash makes order creation requests fail.",
+  "synthetic": true,
+  "provenance": "microservices-lab",
+  "dataset": "crash_orders_first.jsonl",
+  "expected": {
+    "layer": "application",
+    "component_id": "orders",
+    "cause": "The lab's Orders service process was stopped for four seconds, so the Gateway could not forward order creation requests."
+  }
+}

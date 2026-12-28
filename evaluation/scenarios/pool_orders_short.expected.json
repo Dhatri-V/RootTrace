@@ -1,0 +1,12 @@
+{
+  "scenario_id": "pool_orders_short",
+  "description": "A bounded Orders SQLite connection-pool fault causes an order persistence failure.",
+  "synthetic": true,
+  "provenance": "microservices-lab",
+  "dataset": "pool_orders_short.jsonl",
+  "expected": {
+    "layer": "application",
+    "component_id": "orders",
+    "cause": "The bounded fault occupied all five SQLite connections in the Orders service pool, causing the order persistence operation to time out."
+  }
+}

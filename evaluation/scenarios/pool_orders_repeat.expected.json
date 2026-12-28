@@ -1,0 +1,12 @@
+{
+  "scenario_id": "pool_orders_repeat",
+  "description": "A repeated Orders SQLite connection-pool exhaustion run causes persistence failures.",
+  "synthetic": true,
+  "provenance": "microservices-lab",
+  "dataset": "pool_orders_repeat.jsonl",
+  "expected": {
+    "layer": "application",
+    "component_id": "orders",
+    "cause": "The bounded fault occupied all five SQLite connections in the Orders service pool, causing persistence operations to time out."
+  }
+}

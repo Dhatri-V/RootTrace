@@ -1,0 +1,12 @@
+{
+  "scenario_id": "pool_inventory_repeat",
+  "description": "A second Inventory pool-exhaustion run reproduces reservation failures.",
+  "synthetic": true,
+  "provenance": "microservices-lab",
+  "dataset": "pool_inventory_repeat.jsonl",
+  "expected": {
+    "layer": "application",
+    "component_id": "inventory",
+    "cause": "The bounded fault occupied all five SQLite connections in the Inventory service pool, causing reservation operations to time out."
+  }
+}

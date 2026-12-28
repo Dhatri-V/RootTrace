@@ -1,0 +1,12 @@
+{
+  "scenario_id": "pool_inventory_first",
+  "description": "Inventory SQLite connection-pool exhaustion causes reservation failures.",
+  "synthetic": true,
+  "provenance": "microservices-lab",
+  "dataset": "pool_inventory_first.jsonl",
+  "expected": {
+    "layer": "application",
+    "component_id": "inventory",
+    "cause": "The bounded fault occupied all five SQLite connections in the Inventory service pool, causing reservation operations to time out."
+  }
+}

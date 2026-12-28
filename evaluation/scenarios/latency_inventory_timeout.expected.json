@@ -1,0 +1,12 @@
+{
+  "scenario_id": "latency_inventory_timeout",
+  "description": "Injected latency beyond Orders' upstream timeout causes reservation errors.",
+  "synthetic": true,
+  "provenance": "microservices-lab",
+  "dataset": "latency_inventory_timeout.jsonl",
+  "expected": {
+    "layer": "application",
+    "component_id": "inventory",
+    "cause": "The lab's localhost reverse proxy injected 3500 ms of latency before forwarding Orders requests to Inventory, exceeding Orders' three-second upstream timeout."
+  }
+}

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import socket
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -8,6 +9,19 @@ from urllib.request import urlopen
 
 import pytest
 from scripts.faults import database_exhaustion, injected_latency, service_crash
+from scripts.faults._common import port_is_available
+
+
+def test_port_check_rejects_a_port_with_an_active_listener() -> None:
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+
+    try:
+        assert not port_is_available(listener.getsockname()[1])
+    finally:
+        listener.close()
 
 
 def test_service_crash_rejects_port_mismatch_before_starting_process(

@@ -1,0 +1,12 @@
+{
+  "scenario_id": "latency_inventory_1500",
+  "description": "A 1.5 second injected delay on the Orders-to-Inventory path inflates order latency.",
+  "synthetic": true,
+  "provenance": "microservices-lab",
+  "dataset": "latency_inventory_1500.jsonl",
+  "expected": {
+    "layer": "application",
+    "component_id": "inventory",
+    "cause": "The lab's localhost reverse proxy injected 1500 ms of latency before forwarding Orders requests to Inventory."
+  }
+}

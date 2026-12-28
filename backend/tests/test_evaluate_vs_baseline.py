@@ -12,7 +12,8 @@ from scripts import evaluate_vs_baseline as evaluation
 def test_scenario_files_have_known_fault_labels() -> None:
     scenarios = evaluation.load_scenarios()
 
-    assert len(scenarios) >= 5
+    assert len(scenarios) == 15
+    assert len(list(evaluation.DEFAULT_SCENARIOS.glob("*.expected.json"))) == 15
     for scenario in scenarios:
         expected = json.loads(scenario.dataset.with_suffix(".expected.json").read_text(encoding="utf-8"))
         assert expected["synthetic"] is True
@@ -23,7 +24,11 @@ def test_scenario_files_have_known_fault_labels() -> None:
         assert scenario.expected_layer in {"database", "vm_guest_os", "host_hypervisor", "application"}
         assert scenario.expected_component
         assert scenario.expected_cause
-        assert "SYNTHETIC:" in scenario.dataset.read_text(encoding="utf-8")
+        if expected.get("provenance") == "microservices-lab":
+            records = [json.loads(line) for line in scenario.dataset.read_text(encoding="utf-8").splitlines()]
+            assert records and all(record.get("source", "").startswith("synthetic-lab:") for record in records)
+        else:
+            assert "SYNTHETIC:" in scenario.dataset.read_text(encoding="utf-8")
 
 
 def test_gemini_baseline_uses_one_prompt_and_reports_token_usage(monkeypatch: Any) -> None:
