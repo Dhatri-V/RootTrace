@@ -3,7 +3,7 @@
 
 const API = "/api/v1";
 const app = document.getElementById("app");
-const state = { incidents: null, artifactsByJob: new Map(), analysis: null, poller: null, criticalIncident: null, acknowledgedIncidentIds: null, buzzerPlayed: false };
+const state = { incidents: null, artifactsByJob: new Map(), reviewByIncident: new Map(), analysis: null, poller: null, criticalIncident: null, acknowledgedIncidentIds: null, buzzerPlayed: false };
 const ACKNOWLEDGED_INCIDENTS_KEY = "cloudrca-acknowledged-incidents";
 
 const LAYERS = [
@@ -231,25 +231,44 @@ function playCriticalBeep() {
 function isAnalysisFrozen() {
   return Boolean(state.criticalIncident);
 }
-const REVIEW_KEY_PREFIX = "roottrace-review-";
 const isReviewDecision = (value) => value === "accepted" || value === "rejected";
-function loadReview(incidentId) {
-  if (!incidentId) return {};
+function fixTargetKey(signature, occurrence) {
+  let hashA = 0x811c9dc5;
+  let hashB = 0x9e3779b9;
+  for (let i = 0; i < signature.length; i++) {
+    hashA ^= signature.charCodeAt(i);
+    hashA = Math.imul(hashA, 0x01000193) >>> 0;
+    hashB ^= signature.charCodeAt(i) + i;
+    hashB = Math.imul(hashB, 0x85ebca6b) >>> 0;
+  }
+  return `fix-${hashA.toString(16).padStart(8, "0")}-${hashB.toString(16).padStart(8, "0")}-${occurrence}`;
+}
+async function loadReview(incidentId) {
+  if (!incidentId) return { decisions: {}, targets: {}, error: null };
   try {
-    const raw = localStorage.getItem(`${REVIEW_KEY_PREFIX}${incidentId}`);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    return Object.fromEntries(Object.entries(parsed).filter(([, value]) => isReviewDecision(value)));
-  } catch {
-    return {};
+    const payload = await api(`/incidents/${encodeURIComponent(incidentId)}/reviews`);
+    const decisions = {};
+    for (const [target, value] of Object.entries(payload.targets || {})) {
+      const decision = value.latest?.decision;
+      if (isReviewDecision(decision)) decisions[target] = decision;
+      else if (decision === "approved") decisions[target] = "approved";
+    }
+    return { decisions, targets: payload.targets || {}, error: null };
+  } catch (error) {
+    return { decisions: {}, targets: {}, error: error instanceof Error ? error.message : String(error) };
   }
 }
-function saveReview(incidentId, review) {
-  if (!incidentId) return;
-  try {
-    localStorage.setItem(`${REVIEW_KEY_PREFIX}${incidentId}`, JSON.stringify(review));
-  } catch { /* localStorage may be unavailable or full */ }
+async function saveReview(incidentId, target, decision, reviewerName) {
+  if (!incidentId || !target || !reviewerName?.trim()) throw new Error("A reviewer name is required.");
+  return api(`/incidents/${encodeURIComponent(incidentId)}/reviews`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ target, reviewer_name: reviewerName.trim(), decision }),
+  });
+}
+async function clearReview(incidentId, target, reviewerName) {
+  if (!incidentId || !target || !reviewerName?.trim()) throw new Error("A reviewer name is required.");
+  return api(`/incidents/${encodeURIComponent(incidentId)}/reviews?target=${encodeURIComponent(target)}&reviewer_name=${encodeURIComponent(reviewerName.trim())}`, { method: "DELETE" });
 }
 function reviewSummaryText(review, altCount) {
   const rootDecision = isReviewDecision(review.root) ? review.root : null;
@@ -625,28 +644,57 @@ async function loadExample() {
   return response.json();
 }
 
-function approvedFixes(incidentId) {
-  try {
-    const saved = JSON.parse(localStorage.getItem(`roottrace-fixes-${incidentId}`) || "{}");
-    // Each key holds the fix as [kind, layer, action, rationale], followed by a counter.
-    return Object.keys(saved).filter((key) => saved[key] === "approved").map((key) => String(JSON.parse(decodeURIComponent(key.replace(/-\d+$/, "")))[2]));
-  } catch {
-    return [];
-  }
+async function incidentApprovedFixes(incidentId) {
+  if (state.reviewByIncident.has(incidentId)) return state.reviewByIncident.get(incidentId);
+  const request = (async () => {
+    try {
+      const incident = await api(`/incidents/${encodeURIComponent(incidentId)}`);
+      const artifacts = await jobArtifacts(incident.job_id);
+      const report = artifacts.find((item) => item.kind === "report" && item.payload.incident_id === incident.payload.incident_id);
+      if (!report) return [];
+      const reviews = await api(`/incidents/${encodeURIComponent(incident.artifact_id)}/reviews`);
+      const remediations = report.payload.remediations || [];
+      const occurrences = new Map();
+      return remediations.map((fix, index) => {
+        const signature = JSON.stringify([
+          fix.kind ?? "",
+          fix.layer ?? "",
+          fix.action ?? "",
+          fix.rationale ?? "",
+        ]);
+        const occurrence = occurrences.get(signature) || 0;
+        occurrences.set(signature, occurrence + 1);
+        const key = fixTargetKey(signature, occurrence);
+        return reviews.targets[key]?.latest?.decision === "accepted" ? String(fix.action || "") : "";
+      }).filter(Boolean);
+    } catch {
+      return null;
+    }
+  })();
+  state.reviewByIncident.set(incidentId, request);
+  return request;
 }
-function renderSimilar(matches) {
+async function renderSimilar(matches) {
   if (!matches.length) return "";
+  const approvedByIncident = await Promise.all(matches.map(async (match) => [match.artifact_id, await incidentApprovedFixes(match.artifact_id)]));
   return `<div class="similar"><h3>Seen before</h3><p class="muted">Earlier incidents with the same errors. Use them as a hint, not as proof.</p><ul class="plain">${matches.map((m) => {
-    const approved = approvedFixes(m.artifact_id);
+    const approved = approvedByIncident.find(([incidentId]) => incidentId === m.artifact_id)?.[1];
+    const approvedText = approved === null
+      ? '<span class="muted">Approved fixes could not be loaded.</span>'
+      : approved?.length
+        ? `<b>Approved fix:</b> ${esc(tidy(approved.join(" ")))}`
+        : '<span class="muted">No fix was approved.</span>';
     return `<li><a href="#/incidents/${encodeURIComponent(m.artifact_id)}">${esc(tidy(m.summary))}</a>
       <div class="muted">${when(m.timestamp)} UTC. Same component: ${esc(m.components.join(", "))}. ${esc(plural(m.signals.length, "matching error"))}, such as “${esc(tidy(m.signals[0]))}”.</div>
-      <div>${approved.length ? `<b>Approved fix:</b> ${esc(tidy(approved.join(" ")))}` : '<span class="muted">No fix was approved in this browser.</span>'}</div></li>`;
+      <div>${approvedText}</div></li>`;
   }).join("")}</ul></div>`;
 }
 async function renderIncident(id) {
+  const incidentRenderGeneration = (state.incidentRenderGeneration = (state.incidentRenderGeneration || 0) + 1);
   app.innerHTML = pageHead([["RootTrace", "#/"], ["Incidents", "#/incidents"], ["Incident"]], "Incident") + loading();
   const example = id === "example" ? await loadExample() : null;
   const incident = example ? example.incident : await api(`/incidents/${encodeURIComponent(id)}`);
+  if (state.incidentRenderGeneration !== incidentRenderGeneration) return;
   const data = scoped(incident, example ? example.artifacts : await jobArtifacts(incident.job_id));
   const p = incident.payload;
   const report = data.report ? data.report.payload : null;
@@ -673,7 +721,15 @@ async function renderIncident(id) {
   ].map(([k, v]) => `<div><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
 
   const reviewId = incident.artifact_id || p.incident_id || id;
-  const review = loadReview(reviewId);
+  const reviewRequestGeneration = (state.reviewRequestGeneration = (state.reviewRequestGeneration || 0) + 1);
+  const loadedReview = await loadReview(reviewId);
+  if (state.reviewRequestGeneration !== reviewRequestGeneration) return;
+  let review = loadedReview.decisions;
+  let reviewTargets = loadedReview.targets;
+  let reviewLoadError = loadedReview.error;
+  const reviewerStorageKey = "roottrace-reviewer-name";
+  let reviewerName = "";
+  try { reviewerName = sessionStorage.getItem(reviewerStorageKey) || ""; } catch { /* session storage is optional */ }
   const alternatives = report?.alternative_hypotheses || [];
   let similarHtml = "";
   const renderCausePanel = () => {
@@ -681,13 +737,26 @@ async function renderIncident(id) {
       return `<div class="alert info">${ICON.info}<div><b>No root cause report for this incident.</b>${esc(tidy(p.uncertainty || "The analysis did not produce a report."))}</div></div>`;
     }
     const rootDecision = isReviewDecision(review.root) ? review.root : null;
+    const reviewHistoryHtml = (target) => {
+      const history = (reviewTargets[target]?.history || []).slice(0, 8);
+      const latest = reviewTargets[target]?.latest;
+      const metadata = latest ? `<div class="muted">Current: ${esc(latest.reviewer_name)} · ${esc(when(latest.timestamp, false))}</div>` : "";
+      if (!history.length) return metadata;
+      return `${metadata}<details class="review-history"><summary>Decision history (${history.length})</summary><ul>${history.map((item) => `<li><span class="mono">${esc(item.reviewer_name)}</span> · ${esc(item.decision)} · ${esc(when(item.timestamp, false))}</li>`).join("")}</ul></details>`;
+    };
     return `<div class="stack">
+        <div class="review-identity">
+          <label for="reviewer-name">Reviewer name</label>
+          <input id="reviewer-name" type="text" maxlength="100" value="${esc(reviewerName)}" autocomplete="name" aria-describedby="review-save-error">
+          <div id="review-save-error" class="alert warn" role="alert"${reviewLoadError ? "" : ' hidden'}>${esc(reviewLoadError || "")}</div>
+        </div>
         <div class="review-summary" id="review-summary" aria-live="polite">${esc(reviewSummaryText(review, alternatives.length))}</div>
         <div class="root" data-hypothesis="root">
           <div class="hypothesis-head"><div class="k">Probable root cause (hypothesis)</div><span data-review-badge>${reviewBadgeHtml(rootDecision)}</span></div>
           <p>${esc(tidy(report.probable_root_cause))}</p>
           <div class="meter"><i><u style="width:${Math.round(clamp01(report.confidence?.score) * 100)}%"></u></i><span>Confidence: ${esc(confidence(report.confidence))}</span></div>
           <div class="review-actions" role="group" aria-label="Review probable root cause">${reviewButtonsHtml("root", rootDecision, "probable root cause")}</div>
+          ${reviewHistoryHtml("root")}
         </div>
         ${renderFixes()}
         ${similarHtml}
@@ -695,30 +764,13 @@ async function renderIncident(id) {
         <div class="stack">${alternatives.length ? `<div><h3>Ruled less likely</h3><ul class="plain alt-hypotheses">${alternatives.map((a, index) => {
           const key = `alt-${index}`;
           const altDecision = isReviewDecision(review[key]) ? review[key] : null;
-          return `<li data-hypothesis="${key}"><div class="alt-hypothesis-row"><div class="alt-hypothesis-text"><span>${esc(tidy(a.summary))} <span class="muted">(${esc(titleCase(a.confidence?.level || "n/a"))})</span></span><span data-review-badge>${reviewBadgeHtml(altDecision)}</span></div><div class="review-actions" role="group" aria-label="Review alternative hypothesis ${index + 1}">${reviewButtonsHtml(key, altDecision, `alternative hypothesis ${index + 1}`)}</div></div></li>`;
+          return `<li data-hypothesis="${key}"><div class="alt-hypothesis-row"><div class="alt-hypothesis-text"><span>${esc(tidy(a.summary))} <span class="muted">(${esc(titleCase(a.confidence?.level || "n/a"))})</span></span><span data-review-badge>${reviewBadgeHtml(altDecision)}</span></div><div class="review-actions" role="group" aria-label="Review alternative hypothesis ${index + 1}">${reviewButtonsHtml(key, altDecision, `alternative hypothesis ${index + 1}`)}</div>${reviewHistoryHtml(key)}</div></li>`;
         }).join("")}</ul></div>` : ""}
         ${report.uncertainty ? `<div class="alert warn">${ICON.warn}<div><b>What it could not check</b>${esc(tidy(report.uncertainty))}</div></div>` : ""}</div></div></div>`;
   };
 
-  // Load previously saved review decisions for this incident.
-  const storageKey = `roottrace-fixes-${id}`;
+  // Fix decisions are loaded from the incident review API below.
   let decisions = {};
-
-  try {
-    const saved = localStorage.getItem(storageKey);
-    if (saved) {
-      const parsed = JSON.parse(saved);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        decisions = Object.fromEntries(
-          Object.entries(parsed).filter(([, value]) =>
-            ["approved", "rejected"].includes(value)
-          )
-        );
-      }
-    }
-  } catch {
-    // If storage is unavailable or invalid, all fixes remain Pending.
-  }
 
   // Generate stable keys from fix contents; distinguish identical duplicates.
   const remediations = report?.remediations || [];
@@ -734,9 +786,14 @@ async function renderIncident(id) {
     occurrences.set(signature, occurrence + 1);
     return {
       fix,
-      key: `${encodeURIComponent(signature)}-${occurrence}`,
+      key: fixTargetKey(signature, occurrence),
     };
   });
+  for (const { key } of fixes) {
+    const decision = reviewTargets[key]?.latest?.decision;
+    if (decision === "accepted") decisions[key] = "approved";
+    else if (decision === "rejected") decisions[key] = "rejected";
+  }
 
   const renderFixes = () => {
     if (!fixes.length) return "";
@@ -750,6 +807,12 @@ async function renderIncident(id) {
         : decision === "rejected"
           ? '<span class="badge red">Rejected</span>'
           : '<span class="badge">Pending</span>';
+      const latest = reviewTargets[key]?.latest;
+      const metadata = latest ? `<span class="muted">${esc(latest.reviewer_name)} · ${esc(when(latest.timestamp, false))}</span>` : "";
+      const history = (reviewTargets[key]?.history || []).slice(0, 8);
+      const historyHtml = history.length
+        ? `<details class="review-history"><summary>History (${history.length})</summary><ul>${history.map((item) => `<li>${esc(item.reviewer_name)} · ${esc(item.decision)} · ${esc(when(item.timestamp, false))}</li>`).join("")}</ul></details>`
+        : "";
 
       return `<tr>
         <td>
@@ -763,7 +826,10 @@ async function renderIncident(id) {
             ${badge}
             <button type="button" class="btn" data-fix-key="${esc(key)}" data-fix-decision="approved" aria-pressed="${decision === "approved"}">Approve</button>
             <button type="button" class="btn" data-fix-key="${esc(key)}" data-fix-decision="rejected" aria-pressed="${decision === "rejected"}">Reject</button>
+            <button type="button" class="btn" data-fix-key="${esc(key)}" data-fix-action="clear" aria-label="Clear fix decision"${decision === "pending" ? " disabled" : ""}>Clear</button>
           </div>
+          ${metadata}
+          ${historyHtml}
         </td>
       </tr>`;
     }).join("");
@@ -808,8 +874,10 @@ async function renderIncident(id) {
       <aside class="cause" id="panel" aria-label="Root cause and fixes">${panels.cause()}</aside></div>`;
   const dataPanel = document.getElementById("data-panel");
   if (!example && report) {
-    api(`/incidents/${encodeURIComponent(incident.artifact_id)}/similar`).then((matches) => {
-      similarHtml = renderSimilar(matches);
+    api(`/incidents/${encodeURIComponent(incident.artifact_id)}/similar`).then(async (matches) => {
+      if (state.incidentRenderGeneration !== incidentRenderGeneration) return;
+      similarHtml = await renderSimilar(matches);
+      if (state.incidentRenderGeneration !== incidentRenderGeneration) return;
       const causePanel = document.getElementById("panel");
       // The user may have opened another incident while this was loading.
       if (similarHtml && dataPanel.isConnected && causePanel) causePanel.innerHTML = panels.cause();
@@ -830,53 +898,82 @@ async function renderIncident(id) {
     if (row && !event.target.closest("pre")) { markLine(row.dataset.event, false); showOnMap(row.dataset.event); }
   });
   const panel = document.getElementById("panel");
-  panel.addEventListener("click", (event) => {
+  panel.addEventListener("click", async (event) => {
     const button = event.target.closest("button[data-review-key]");
     if (!button || !report || button.disabled) return;
     const { reviewKey, reviewDecision, reviewAction } = button.dataset;
     if (!(reviewKey === "root" || /^alt-\d+$/.test(reviewKey))) return;
-    let nextDecision = null;
-    if (reviewAction === "clear") {
-      delete review[reviewKey];
-    } else if (isReviewDecision(reviewDecision)) {
-      review[reviewKey] = reviewDecision;
-      nextDecision = reviewDecision;
-    } else {
+    const nameInput = panel.querySelector("#reviewer-name");
+    const reviewer = nameInput?.value || "";
+    if (!reviewer.trim()) {
+      const error = panel.querySelector("#review-save-error");
+      if (error) { error.textContent = "A reviewer name is required."; error.hidden = false; }
+      nameInput?.focus();
       return;
     }
-    saveReview(reviewId, review);
-    const item = panel.querySelector(`[data-hypothesis="${reviewKey}"]`);
-    if (item) {
-      const badgeSlot = item.querySelector("[data-review-badge]");
-      if (badgeSlot) badgeSlot.innerHTML = reviewBadgeHtml(nextDecision);
-      item.querySelectorAll("button[data-review-decision]").forEach((btn) => {
-        btn.setAttribute("aria-pressed", String(btn.dataset.reviewDecision === nextDecision));
-      });
-      const clearBtn = item.querySelector('button[data-review-action="clear"]');
-      if (clearBtn) {
-        const wasFocused = typeof document !== "undefined" && document.activeElement === clearBtn;
-        clearBtn.disabled = !nextDecision;
-        if (!nextDecision && wasFocused) {
-          item.querySelector('button[data-review-decision="accepted"]')?.focus();
-        }
-      }
+    reviewerName = reviewer.trim();
+    try { sessionStorage.setItem(reviewerStorageKey, reviewerName); } catch { /* optional */ }
+    panel.querySelectorAll("button[data-review-key]").forEach((item) => { item.disabled = true; });
+    const error = panel.querySelector("#review-save-error");
+    if (error) { error.hidden = true; error.textContent = ""; }
+    try {
+      const saved = reviewAction === "clear"
+        ? await clearReview(reviewId, reviewKey, reviewer)
+        : await saveReview(reviewId, reviewKey, reviewDecision, reviewer);
+      if (state.reviewRequestGeneration !== reviewRequestGeneration) return;
+      if (saved.decision === "cleared") delete review[reviewKey];
+      else if (isReviewDecision(saved.decision)) review[reviewKey] = saved.decision;
+      else return;
+      const refreshed = await loadReview(reviewId);
+      if (state.reviewRequestGeneration !== reviewRequestGeneration) return;
+      reviewTargets = refreshed.targets;
+      reviewLoadError = refreshed.error;
+      panel.innerHTML = panels.cause();
+    } catch (saveError) {
+      if (state.reviewRequestGeneration !== reviewRequestGeneration) return;
+      const message = saveError instanceof Error ? saveError.message : String(saveError);
+      if (error) { error.textContent = `Could not save review: ${message}`; error.hidden = false; }
+      panel.querySelectorAll("button[data-review-key]").forEach((item) => { item.disabled = false; });
     }
-    const summaryEl = document.getElementById("review-summary");
-    if (summaryEl) summaryEl.textContent = reviewSummaryText(review, alternatives.length);
   });
-  panel.addEventListener("click", (event) => {
-    const button = event.target.closest("[data-fix-decision]");
+  panel.addEventListener("click", async (event) => {
+    const button = event.target.closest("[data-fix-decision], [data-fix-action=\"clear\"]");
     if (!button || !panel.contains(button)) return;
     const key = button.dataset.fixKey;
     const decision = button.dataset.fixDecision;
-    if (!key || !["approved", "rejected"].includes(decision)) return;
-    decisions[key] = decision;
-    try {
-      localStorage.setItem(storageKey, JSON.stringify(decisions));
-    } catch {
-      // Keep the current decision visible even if storage is unavailable.
+    const clear = button.dataset.fixAction === "clear";
+    if (!key || (!clear && !["approved", "rejected"].includes(decision))) return;
+    const nameInput = panel.querySelector("#reviewer-name");
+    const reviewer = nameInput?.value || "";
+    if (!reviewer.trim()) {
+      const error = panel.querySelector("#review-save-error");
+      if (error) { error.textContent = "A reviewer name is required."; error.hidden = false; }
+      nameInput?.focus();
+      return;
     }
-    panel.innerHTML = panels.cause();
+    reviewerName = reviewer.trim();
+    try { sessionStorage.setItem(reviewerStorageKey, reviewerName); } catch { /* optional */ }
+    panel.querySelectorAll("[data-fix-decision], [data-fix-action=\"clear\"]").forEach((item) => { item.disabled = true; });
+    const error = panel.querySelector("#review-save-error");
+    if (error) { error.hidden = true; error.textContent = ""; }
+    try {
+      const saved = clear
+        ? await clearReview(reviewId, key, reviewer)
+        : await saveReview(reviewId, key, decision === "approved" ? "approved" : "rejected", reviewer);
+      if (state.reviewRequestGeneration !== reviewRequestGeneration) return;
+      if (saved.decision === "cleared") delete decisions[key];
+      else decisions[key] = saved.decision === "accepted" ? "approved" : saved.decision;
+      const refreshed = await loadReview(reviewId);
+      if (state.reviewRequestGeneration !== reviewRequestGeneration) return;
+      reviewTargets = refreshed.targets;
+      reviewLoadError = refreshed.error;
+      panel.innerHTML = panels.cause();
+    } catch (saveError) {
+      if (state.reviewRequestGeneration !== reviewRequestGeneration) return;
+      const message = saveError instanceof Error ? saveError.message : String(saveError);
+      if (error) { error.textContent = `Could not save review: ${message}`; error.hidden = false; }
+      panel.querySelectorAll("[data-fix-decision], [data-fix-action=\"clear\"]").forEach((item) => { item.disabled = false; });
+    }
   });
   app.querySelectorAll("[data-tab]").forEach((button) => button.addEventListener("click", () => {
     app.querySelectorAll("[data-tab]").forEach((b) => b.setAttribute("aria-selected", String(b === button)));
