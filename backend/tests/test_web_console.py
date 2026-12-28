@@ -121,3 +121,10 @@ def test_sample_incident_provides_fields_for_severity_and_impact(
     error_or_critical = [e for e in scoped_events if str(e["payload"]["severity"]).lower() in {"error", "critical"}]
     assert len(scoped_events) == 8
     assert len(error_or_critical) == 2
+
+
+def test_incident_page_offers_an_approved_rollback(tmp_path: Path) -> None:
+    client = TestClient(create_app(tmp_path / "jobs.sqlite3"))
+    script = client.get("/ui/app.js").text
+    assert "Approve and undo" in script and "approver_name: name, version: button.dataset.rollback" in script
+    assert ".alert[hidden] { display: none; }" in client.get("/ui/app.css").text

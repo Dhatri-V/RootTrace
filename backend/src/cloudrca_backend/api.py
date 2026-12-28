@@ -38,7 +38,7 @@ from sqlalchemy import (
     select,
     update,
 )
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.pool import NullPool
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import RequestResponseEndpoint
@@ -46,6 +46,7 @@ from starlette.middleware.base import RequestResponseEndpoint
 from .blob_store import BlobStore, blob_store_from_env
 from .job_queue import JobQueue
 from .live_intake import MAX_BATCH_BYTES, MAX_BATCH_RECORDS, LiveIntake, app_for_key, load_intake_keys, utc_now
+from .shop_rollback import RollbackError, Shop, carry_out, load_shop, plan
 from .similar_incidents import compare, could_match
 
 logger = structlog.get_logger(__name__)
@@ -163,6 +164,21 @@ class TargetReviews(BaseModel):
     history: list[ReviewDecision]
 
 
+class RollbackApproval(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    approver_name: str = Field(min_length=1, max_length=100, pattern=r"^[^\r\n]*\S[^\r\n]*$")
+    version: str = Field(min_length=1, max_length=50)
+
+
+class Rollback(BaseModel):
+    """``state`` is off, unavailable, ready, unsafe, running, blocked, recovered or not_recovered."""
+
+    state: str
+    approved_by: str | None = None
+    approved_at: datetime | None = None
+    detail: dict[str, object] = Field(default_factory=dict)
+
+
 class IncidentReviews(BaseModel):
     incident_id: str
     targets: dict[str, TargetReviews]
@@ -222,6 +238,13 @@ incident_reviews_table = Table(
     Column("reviewer_name", Text, nullable=False),
     Column("decision", Text, nullable=False),
     Column("created_at", Text, nullable=False),
+)
+
+rollbacks_table = Table(
+    "incident_rollbacks", metadata,
+    Column("incident_key", Text, primary_key=True),  # one attempt per incident, enforced by the database
+    Column("state", Text, nullable=False), Column("approved_by", Text, nullable=False),
+    Column("approved_at", Text, nullable=False), Column("detail", Text, nullable=False),
 )
 
 
@@ -374,6 +397,48 @@ class JobRepository:
             latest = history[0] if history and history[0].decision != "cleared" else None
             targets[target] = TargetReviews(latest=latest, history=history)
         return targets
+
+    def rollback(self, key: str) -> Rollback | None:
+        with self.engine.connect() as connection:
+            row = connection.execute(select(rollbacks_table).where(rollbacks_table.c.incident_key == key)).first()
+        if row is None:
+            return None
+        return Rollback(
+            state=str(row.state), approved_by=str(row.approved_by),
+            approved_at=datetime.fromisoformat(str(row.approved_at)), detail=json.loads(str(row.detail)),
+        )
+
+    def claim_rollback(self, key: str, approver: str) -> bool:
+        """Record an approval; False when this incident already had its attempt. A blocked one changed nothing."""
+        values = {"state": "running", "approved_by": approver, "approved_at": datetime.now(UTC).isoformat(), "detail": "{}"}
+        with self.engine.begin() as connection:
+            again = connection.execute(
+                update(rollbacks_table)
+                .where(rollbacks_table.c.incident_key == key, rollbacks_table.c.state == "blocked").values(**values)
+            )
+            if again.rowcount:
+                return True
+        try:
+            with self.engine.begin() as connection:
+                connection.execute(insert(rollbacks_table).values(incident_key=key, **values))
+        except IntegrityError:
+            return False
+        return True
+
+    def finish_rollback(self, key: str, state: str, detail: Mapping[str, object]) -> None:
+        with self.engine.begin() as connection:
+            connection.execute(
+                update(rollbacks_table).where(rollbacks_table.c.incident_key == key).values(state=state, detail=json.dumps(detail))
+            )
+
+    def interrupted_rollbacks(self) -> None:
+        """After a restart nobody is watching a running rollback any more, so an engineer has to look."""
+        message = {"message": "RootTrace stopped during the rollback. Check the shop now."}
+        with self.engine.begin() as connection:
+            connection.execute(
+                update(rollbacks_table).where(rollbacks_table.c.state == "running")
+                .values(state="not_recovered", detail=json.dumps(message))
+            )
 
     def create(self, payload: dict[str, object]) -> Job:
         now, job_id = datetime.now(UTC), str(uuid4())
@@ -620,11 +685,14 @@ def create_app(
     blobs: BlobStore | None = None,
     ingest_keys: Mapping[str, str] | None = None,
     clock: Callable[[], datetime] = utc_now,
+    shop: Shop | None = None,
 ) -> FastAPI:
     """With ``queue`` set, jobs go to the queue for the worker service instead of running inside the API."""
     repository = JobRepository(database, blobs)
     intake = LiveIntake(repository.engine)
     app = FastAPI(title="CloudRCA API", version="1.0.0")
+    if shop is not None:
+        repository.interrupted_rollbacks()
 
     def dispatch(job_id: str, tasks: BackgroundTasks) -> None:
         if queue is None:
@@ -821,6 +889,50 @@ def create_app(
                     score=match.score, layers=match.layers, components=match.components, signals=match.signals,
                 )
         return tuple(sorted(matches.values(), key=lambda item: -item.score)[:SIMILAR_LIMIT])
+
+    def rollback_evidence(incident_id: str) -> tuple[str, dict[str, object] | None, list[dict[str, object]]]:
+        """The incident's key, its report and its own events. Re-analyzed logs share one key, so one attempt."""
+        incident = incident_detail(incident_id)
+        key, ids = str(incident.payload.get("incident_id")), set(cast(list[str], incident.payload.get("event_ids") or []))
+        items = repository.artifacts(incident.job_id)
+        report = next((item.payload for item in items if item.kind is ArtifactKind.REPORT and item.payload.get("incident_id") == key), None)
+        return key, report, [item.payload for item in items if item.kind is ArtifactKind.EVENT and item.payload.get("event_id") in ids]
+
+    @app.get("/api/v1/incidents/{incident_id}/rollback", response_model=Rollback)
+    def rollback_status(incident_id: str) -> Rollback:
+        """What happened, or whether undoing the latest deployment would be safe. Never changes the shop."""
+        key, report, events = rollback_evidence(incident_id)
+        if saved := repository.rollback(key):
+            return saved
+        if shop is None or report is None:
+            return Rollback(state="off")
+        try:
+            decision = plan(report, events, shop.run("history", 60))
+        except RollbackError as error:
+            return Rollback(state="unavailable", detail={"message": str(error)})
+        return Rollback(state="ready" if decision["safe"] else "unsafe", detail=decision)
+
+    @app.post("/api/v1/incidents/{incident_id}/rollback", status_code=202, response_model=Rollback)
+    def approve_rollback(incident_id: str, request: RollbackApproval, tasks: BackgroundTasks) -> Rollback:
+        """An engineer's approval is the only way to start a rollback."""
+        key, report, events = rollback_evidence(incident_id)
+        if shop is None or report is None:
+            raise HTTPException(status_code=409, detail="rollback is not set up for this incident")
+        if not repository.claim_rollback(key, request.approver_name.strip()):
+            raise HTTPException(status_code=409, detail="this incident already had its rollback attempt")
+
+        def run() -> None:
+            try:
+                state, detail = carry_out(shop, report, events, request.version)
+            except Exception as error:  # the attempt must never stay "running"
+                logger.error("shop_rollback_failed", error_type=type(error).__name__)
+                state, detail = "not_recovered", {"message": "The rollback stopped unexpectedly. Check the shop now."}
+            repository.finish_rollback(key, state, detail)
+            logger.info("shop_rollback_finished", state=state)
+
+        tasks.add_task(run)
+        return cast(Rollback, repository.rollback(key))
+
     @app.get("/api/v1/incidents/{incident_id}/reviews", response_model=IncidentReviews)
     def incident_reviews(incident_id: str) -> IncidentReviews:
         try:
@@ -903,9 +1015,9 @@ def main() -> None:
     if queue_url:
         from .job_queue import SqsJobQueue
 
-        uvicorn.run(create_app(database, queue=SqsJobQueue(queue_url), blobs=blob_store_from_env(), ingest_keys=load_intake_keys(os.environ)), host=host, port=port)
+        uvicorn.run(create_app(database, queue=SqsJobQueue(queue_url), blobs=blob_store_from_env(), ingest_keys=load_intake_keys(os.environ), shop=load_shop(os.environ)), host=host, port=port)
         return
     from .pipeline import build_production_pipeline
 
     runner = build_production_pipeline(JobRepository(database).dataset_content)
-    uvicorn.run(create_app(database, runner, ingest_keys=load_intake_keys(os.environ)), host=host, port=port)
+    uvicorn.run(create_app(database, runner, ingest_keys=load_intake_keys(os.environ), shop=load_shop(os.environ)), host=host, port=port)

@@ -689,6 +689,30 @@ async function renderSimilar(matches) {
       <div>${approvedText}</div></li>`;
   }).join("")}</ul></div>`;
 }
+const ROLLBACK_RESULT = {
+  recovered: ["ok", "Recovered"], not_recovered: ["bad", "Not recovered"], blocked: ["bad", "Stopped: needs an engineer"],
+  unsafe: ["warn", "Automatic rollback is not safe here"], unavailable: ["warn", "Rollback is not available right now"],
+};
+function rollbackHtml(rollback) {
+  if (!rollback || rollback.state === "off") return "";
+  const { state: step, detail = {} } = rollback;
+  const change = detail.change;
+  const codes = (list) => (list || []).map((code) => (code === 201 ? "saved" : code ? `failed (${code})` : "no answer")).join(", ");
+  const facts = [
+    change ? `Latest deployment: <b class="mono">${esc(change.version)}</b> ${esc(change.summary || "")} <span class="muted">by ${esc(change.author || "unknown")}, commit <span class="mono">${esc(String(change.commit || "").slice(0, 7))}</span></span>` : "",
+    detail.orders_before ? `Test orders before: ${esc(codes(detail.orders_before))}` : "",
+    detail.orders_after ? `Test orders after: ${esc(codes(detail.orders_after))}` : "",
+    rollback.approved_by ? `<span class="muted">Approved by ${esc(rollback.approved_by)} at ${esc(when(rollback.approved_at, false))} UTC</span>` : "",
+  ].filter(Boolean).map((fact) => `<div>${fact}</div>`).join("");
+  const checks = (detail.checks || []).map((check) => `<li>${status(check.passed ? "ok" : "bad", check.name)} <span class="muted">${esc(check.detail)}</span></li>`).join("");
+  const result = ROLLBACK_RESULT[step];
+  const banner = result ? `<div class="alert ${result[0]}">${ICON[result[0]]}<div><b>${esc(result[1])}</b>${esc(detail.message || "An engineer needs to decide. See the failed checks.")}</div></div>` : "";
+  const running = step === "running" ? `<div class="alert info">${ICON.info}<div><b>Rolling back and testing the shop</b>This can take a few minutes.</div></div>` : "";
+  const button = ["ready", "blocked"].includes(step) && change
+    ? `<div><button type="button" class="btn primary" data-rollback="${esc(change.version)}">${step === "blocked" ? "Approve and try again" : `Approve and undo ${esc(change.version)}`}</button></div>`
+    : "";
+  return `<div class="root"><h3>Roll back the bad deployment</h3><div class="stack">${banner}${running}${facts}${checks ? `<ul class="plain">${checks}</ul>` : ""}${button}<div id="rollback-error" class="alert warn" role="alert" hidden></div></div></div>`;
+}
 async function renderIncident(id) {
   const incidentRenderGeneration = (state.incidentRenderGeneration = (state.incidentRenderGeneration || 0) + 1);
   app.innerHTML = pageHead([["RootTrace", "#/"], ["Incidents", "#/incidents"], ["Incident"]], "Incident") + loading();
@@ -732,6 +756,7 @@ async function renderIncident(id) {
   try { reviewerName = sessionStorage.getItem(reviewerStorageKey) || ""; } catch { /* session storage is optional */ }
   const alternatives = report?.alternative_hypotheses || [];
   let similarHtml = "";
+  let rollback = null;
   const renderCausePanel = () => {
     if (!report) {
       return `<div class="alert info">${ICON.info}<div><b>No root cause report for this incident.</b>${esc(tidy(p.uncertainty || "The analysis did not produce a report."))}</div></div>`;
@@ -758,6 +783,7 @@ async function renderIncident(id) {
           <div class="review-actions" role="group" aria-label="Review probable root cause">${reviewButtonsHtml("root", rootDecision, "probable root cause")}</div>
           ${reviewHistoryHtml("root")}
         </div>
+        <div id="rollback" aria-live="polite">${rollbackHtml(rollback)}</div>
         ${renderFixes()}
         ${similarHtml}
         <div class="grid cols-2"><div><h3>How it happened</h3><ol class="chain">${(report.causal_chain || []).map((e) => `<li>${esc(tidy(e.summary))}</li>`).join("")}</ol></div>
@@ -873,7 +899,17 @@ async function renderIncident(id) {
       <section class="data"><div class="tabs" role="tablist">${tabs.map(([key, label], i) => `<button role="tab" data-tab="${key}" aria-selected="${i === 0}">${esc(label)}</button>`).join("")}</div><div class="tab-panel" id="data-panel">${panels[tabs[0][0]]()}</div></section></div>
       <aside class="cause" id="panel" aria-label="Root cause and fixes">${panels.cause()}</aside></div>`;
   const dataPanel = document.getElementById("data-panel");
+  const rollbackPath = `/incidents/${encodeURIComponent(incident.artifact_id)}/rollback`;
+  const refreshRollback = async (next) => {
+    rollback = await next;
+    // The user may have opened another incident while this was loading.
+    if (state.incidentRenderGeneration !== incidentRenderGeneration || !dataPanel.isConnected) return;
+    const box = document.getElementById("rollback");
+    if (box) box.innerHTML = rollbackHtml(rollback);
+    if (rollback.state === "running") setTimeout(() => refreshRollback(api(rollbackPath).catch(() => rollback)), 3000);
+  };
   if (!example && report) {
+    refreshRollback(api(rollbackPath)).catch(() => { /* the incident is complete without this */ });
     api(`/incidents/${encodeURIComponent(incident.artifact_id)}/similar`).then(async (matches) => {
       if (state.incidentRenderGeneration !== incidentRenderGeneration) return;
       similarHtml = await renderSimilar(matches);
@@ -898,6 +934,24 @@ async function renderIncident(id) {
     if (row && !event.target.closest("pre")) { markLine(row.dataset.event, false); showOnMap(row.dataset.event); }
   });
   const panel = document.getElementById("panel");
+  panel.addEventListener("click", async (event) => {
+    const button = event.target.closest("[data-rollback]");
+    if (!button) return;
+    const input = panel.querySelector("#reviewer-name");
+    const problem = panel.querySelector("#rollback-error");
+    const name = input.value.trim();
+    if (!name) { problem.textContent = "Enter your name in the Reviewer name box above to approve."; problem.hidden = false; input.focus(); return; }
+    button.disabled = true;
+    reviewerName = name;
+    try { sessionStorage.setItem(reviewerStorageKey, reviewerName); } catch { /* optional */ }
+    try {
+      await refreshRollback(api(rollbackPath, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approver_name: name, version: button.dataset.rollback }) }));
+    } catch (error) {
+      problem.textContent = `Could not start the rollback: ${error instanceof Error ? error.message : error}`;
+      problem.hidden = false;
+      button.disabled = false;
+    }
+  });
   panel.addEventListener("click", async (event) => {
     const button = event.target.closest("button[data-review-key]");
     if (!button || !report || button.disabled) return;
