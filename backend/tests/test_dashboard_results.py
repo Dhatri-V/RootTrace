@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import json
 import socket
 import threading
 import time
@@ -14,6 +16,7 @@ from urllib.request import Request
 import pytest
 import uvicorn
 from cloudrca_backend.api import Artifact, ArtifactKind, Job, JobRepository, create_app
+from cloudrca_backend.auth import Role
 from cloudrca_backend.dashboard import (
     BackendClient,
     BackendClientError,
@@ -24,6 +27,7 @@ from cloudrca_backend.dashboard import (
 )
 from cloudrca_backend.pipeline import RcaPipeline
 from cloudrca_backend.routing import load_routing_config
+from itsdangerous import TimestampSigner
 from streamlit.testing.v1 import AppTest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -89,14 +93,21 @@ def test_client_reads_job_artifacts(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @contextmanager
-def pipeline_api(tmp_path: Path, agents: Any) -> Iterator[str]:
+def pipeline_api(tmp_path: Path, agents: Any) -> Iterator[tuple[str, str]]:
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     port = listener.getsockname()[1]
     listener.close()
     database = tmp_path / "api.sqlite3"
     runner = RcaPipeline(JobRepository(database).dataset_content, lambda: agents, load_routing_config(ROOT / "config/routing/aiops2025.yaml"))
-    server = uvicorn.Server(uvicorn.Config(create_app(database, runner), host="127.0.0.1", port=port, log_level="error"))
+    app = create_app(database, runner)
+    principal = app.state.auth_repository.upsert_identity({"id": 876502, "login": "dashboard-test"})
+    app.state.auth_repository.set_role(principal.github_id, Role.ADMIN, principal.github_id)
+    session_id = app.state.auth_repository.issue_session(principal.github_id)
+    middleware = next(item for item in app.user_middleware if item.cls.__name__ == "SessionMiddleware")
+    payload = base64.b64encode(json.dumps({"github_id": principal.github_id, "session_id": session_id, "csrf_token": "test-csrf"}).encode())
+    cookie = TimestampSigner(middleware.kwargs["secret_key"]).sign(payload).decode()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     for _ in range(200):
@@ -104,7 +115,7 @@ def pipeline_api(tmp_path: Path, agents: Any) -> Iterator[str]:
             break
         time.sleep(0.01)
     try:
-        yield f"http://127.0.0.1:{port}"
+        yield f"http://127.0.0.1:{port}", cookie
     finally:
         server.should_exit = True
         thread.join(timeout=5)
@@ -122,9 +133,10 @@ def wait_for_terminal(client: BackendClient, job: Job) -> Job:
 def test_streamlit_shows_real_job_results_and_scoped_report(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, aiops_jsonl: bytes, scripted_jcode: Any, agents_for: Any
 ) -> None:
-    with pipeline_api(tmp_path, agents_for(scripted_jcode())) as base_url:
+    with pipeline_api(tmp_path, agents_for(scripted_jcode())) as (base_url, cookie):
         monkeypatch.setenv("CLOUDRCA_BACKEND_URL", base_url)
-        client = BackendClient(DashboardSettings(backend_url=base_url))
+        monkeypatch.setenv("CLOUDRCA_BACKEND_SESSION_COOKIE", cookie)
+        client = BackendClient(DashboardSettings(backend_url=base_url), cookie)
         dataset = client.upload_dataset("aiops.jsonl", aiops_jsonl, "application/json")
         job = wait_for_terminal(client, client.start_analysis(dataset.dataset_id))
         assert job.status.value == "completed"

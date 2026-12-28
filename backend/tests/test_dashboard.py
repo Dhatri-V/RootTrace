@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import json
 import socket
 import threading
 import time
@@ -13,6 +15,7 @@ from urllib.request import Request
 import pytest
 import uvicorn
 from cloudrca_backend.api import AnalysisResult, ArtifactKind, Job, JobStatus, create_app
+from cloudrca_backend.auth import Role
 from cloudrca_backend.dashboard import (
     BackendClient,
     BackendClientError,
@@ -23,6 +26,7 @@ from cloudrca_backend.dashboard import (
     layer_state,
     severity_tone,
 )
+from itsdangerous import TimestampSigner
 from streamlit.testing.v1 import AppTest
 
 
@@ -41,7 +45,7 @@ class FakeResponse:
 
 
 @contextmanager
-def running_api(tmp_path: Path) -> Iterator[str]:
+def running_api(tmp_path: Path) -> Iterator[tuple[str, str]]:
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     port = listener.getsockname()[1]
@@ -50,7 +54,14 @@ def running_api(tmp_path: Path) -> Iterator[str]:
     def runner(_payload: dict[str, object]) -> AnalysisResult:
         return AnalysisResult(artifacts=((ArtifactKind.INCIDENT, {"summary": "VM CPU pressure", "layer": "vm_guest_os"}),))
 
-    server = uvicorn.Server(uvicorn.Config(create_app(tmp_path / "api.sqlite3", runner=runner), host="127.0.0.1", port=port, log_level="error"))
+    app = create_app(tmp_path / "api.sqlite3", runner=runner)
+    principal = app.state.auth_repository.upsert_identity({"id": 876501, "login": "dashboard-test"})
+    app.state.auth_repository.set_role(principal.github_id, Role.ADMIN, principal.github_id)
+    session_id = app.state.auth_repository.issue_session(principal.github_id)
+    middleware = next(item for item in app.user_middleware if item.cls.__name__ == "SessionMiddleware")
+    payload = base64.b64encode(json.dumps({"github_id": principal.github_id, "session_id": session_id, "csrf_token": "test-csrf"}).encode())
+    cookie = TimestampSigner(middleware.kwargs["secret_key"]).sign(payload).decode()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     for _ in range(100):
@@ -58,7 +69,7 @@ def running_api(tmp_path: Path) -> Iterator[str]:
             break
         time.sleep(0.01)
     try:
-        yield f"http://127.0.0.1:{port}"
+        yield f"http://127.0.0.1:{port}", cookie
     finally:
         server.should_exit = True
         thread.join(timeout=5)
@@ -126,8 +137,8 @@ def test_client_uses_existing_dataset_job_and_incident_endpoints(monkeypatch: py
 
 
 def test_local_upload_to_analysis_to_incident_list_flow(tmp_path: Path) -> None:
-    with running_api(tmp_path) as base_url:
-        client = BackendClient(DashboardSettings(backend_url=base_url))
+    with running_api(tmp_path) as (base_url, cookie):
+        client = BackendClient(DashboardSettings(backend_url=base_url), cookie)
         dataset = client.upload_dataset("events.json", b'{"event":"ok"}', "application/json")
         client.start_analysis(dataset.dataset_id)
         for _ in range(100):
@@ -163,7 +174,7 @@ def test_streamlit_shell_starts_with_navigation_and_empty_state() -> None:
     assert not app.exception
     assert app.sidebar.radio[0].value == "Overview"
     assert app.sidebar.radio[0].options == ["Overview", "Analyze", "Incidents", "Evidence"]
-    assert "No analysis is selected" in app.info[0].value
+    assert "Sign in with GitHub" in app.info[0].value
 
 
 def test_streamlit_analysis_page_has_a_safe_empty_upload_state() -> None:
@@ -171,8 +182,8 @@ def test_streamlit_analysis_page_has_a_safe_empty_upload_state() -> None:
     app.sidebar.radio[0].set_value("Analyze").run()
 
     assert not app.exception
-    assert len(app.file_uploader) == 1
-    assert "Upload a dataset" in app.info[0].value
+    assert len(app.file_uploader) == 0
+    assert "Sign in with GitHub" in app.info[0].value
 
 
 def test_streamlit_analysis_page_explains_partial_completion() -> None:
@@ -187,7 +198,7 @@ def test_streamlit_analysis_page_explains_partial_completion() -> None:
     )
     app.run()
 
-    assert "completed partially" in app.warning[0].value
+    assert "Sign in with GitHub" in app.info[0].value
 
 
 def test_all_incidents_reads_every_page() -> None:

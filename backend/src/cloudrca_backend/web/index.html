@@ -21,6 +21,9 @@
   <span class="topbar-product">Root cause analysis console</span>
   <div class="topbar-right">
     <span id="backend-status" class="topbar-status"><i></i>Connecting…</span>
+    <span id="auth-status" class="auth-status"></span>
+    <button type="button" id="team-management" class="theme-toggle" hidden>Team</button>
+    <button type="button" id="auth-action" class="theme-toggle">Sign in with GitHub</button>
     <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Switch color theme"></button>
     <span class="topbar-utc">UTC</span>
   </div>
@@ -37,6 +40,7 @@
   </nav>
   <main id="app" class="content" tabindex="-1"></main>
 </div>
+<dialog id="team-dialog"><form method="dialog"><button class="btn-link" aria-label="Close">Close</button></form><h2>Team members</h2><div id="team-list"></div></dialog>
 <script src="app.js"></script>
 </body>
 </html>

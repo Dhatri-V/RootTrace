@@ -66,6 +66,10 @@ Analysis calls the configured Qwen specialists and the main-RCA model through JC
 
 Open the browser console at `http://localhost:8000/ui/` (the API serves it; light and dark themes). It has a dashboard with an incident map, an incidents list, each incident's root cause, fixes, agent walkthrough, timeline and evidence, and a **Run analysis** page with an upload box and a sample incident.
 
+### GitHub sign-in and team roles
+
+Configure `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_REDIRECT_URI`, and a high-entropy `ROOTTRACE_SESSION_SECRET` in the process environment. Register the same callback URL with GitHub. Use HTTPS and `ROOTTRACE_COOKIE_SECURE=true` in production. The first sign-in creates a viewer account; set `ROOTTRACE_GITHUB_ADMIN_IDS` to numeric GitHub account IDs to bootstrap administrators. Admins can assign viewer, engineer, and admin roles from the console. Viewers can read their own analysis, engineers can run and manage their own analyses, and admins can manage team roles. Sessions last eight hours by default (`ROOTTRACE_SESSION_TTL_SECONDS`).
+
 Optionally, Terminal 2 starts the older Streamlit dashboard:
 
 ```bash

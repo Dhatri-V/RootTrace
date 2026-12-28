@@ -8,6 +8,14 @@ cloudrca-api
 
 Set `CLOUDRCA_API_DATABASE` to choose the database path. The service listens on `http://127.0.0.1:8000`; its interactive schema is at `/docs`.
 
+## Authentication and roles
+
+The browser console signs in at `GET /auth/github`; GitHub returns to `GET /auth/github/callback`. Configure `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, and `GITHUB_REDIRECT_URI` in the API process. Production also requires a random `ROOTTRACE_SESSION_SECRET` of at least 32 bytes, HTTPS, and `ROOTTRACE_COOKIE_SECURE=true`. The signed, HttpOnly, SameSite=Lax session expires after eight hours by default; set `ROOTTRACE_SESSION_TTL_SECONDS` from 300 to 604800 seconds to change it. No GitHub access token is stored.
+
+`GET /auth/me` returns the signed-in identity, current database role, and a CSRF token. `POST /auth/logout` requires that token in `X-CSRF-Token` and revokes the session server-side. Every `/api/v1` route requires a session. Viewers can read their own resources, engineers can also create and manage their own analyses, and admins can manage roles using `GET /api/v1/team/members` and `PUT /api/v1/team/members/{github_id}/role`. Mutating API requests require `X-CSRF-Token`. New accounts receive viewer access; bootstrap admin GitHub numeric IDs with the comma-separated `ROOTTRACE_GITHUB_ADMIN_IDS` environment setting. Role changes are stored in the database and take effect on the next request.
+
+Datasets, jobs, and their artifacts are scoped to the authenticated GitHub identity. A user cannot read or mutate another user's analysis by supplying a different resource ID.
+
 - `POST /api/v1/analysis-jobs` queues an analysis.
 - `GET /api/v1/analysis-jobs/{job_id}` reads its durable state.
 - `POST /api/v1/analysis-jobs/{job_id}/artifacts?kind=report` stores a JSON event, finding, incident, graph, report, or run record.

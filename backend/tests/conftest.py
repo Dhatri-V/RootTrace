@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -11,6 +12,7 @@ from typing import Any
 
 import polars as pl
 import pytest
+from cloudrca_backend.auth import Role
 from cloudrca_backend.contracts import Layer
 from cloudrca_backend.database_agent import DatabaseAgent
 from cloudrca_backend.hypervisor_agent import HypervisorAgent
@@ -24,6 +26,32 @@ from cloudrca_backend.specialist_runtime import (
     TokenUsage,
 )
 from cloudrca_backend.vm_agent import VMAgent
+from fastapi.testclient import TestClient
+from itsdangerous import TimestampSigner
+
+
+@pytest.fixture(autouse=True)
+def authenticated_api_test_client(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
+    """Legacy API workflow tests get an explicit signed admin fixture session."""
+    if request.node.get_closest_marker("no_auto_auth"):
+        return
+    original_init = TestClient.__init__
+
+    def init_with_test_identity(client: TestClient, app: Any, *args: Any, **kwargs: Any) -> None:
+        original_init(client, app, *args, **kwargs)
+        if not getattr(app.state, "auth_repository", None):
+            return
+        principal = app.state.auth_repository.upsert_identity({"id": 987654321, "login": "test-admin", "name": "Test Admin"})
+        app.state.auth_repository.set_role(principal.github_id, Role.ADMIN, principal.github_id)
+        middleware = next(item for item in app.user_middleware if item.cls.__name__ == "SessionMiddleware")
+        csrf = "test-csrf-token"
+        session_id = app.state.auth_repository.issue_session(principal.github_id)
+        payload = base64.b64encode(json.dumps({"github_id": principal.github_id, "session_id": session_id, "csrf_token": csrf}).encode())
+        cookie = TimestampSigner(middleware.kwargs["secret_key"]).sign(payload).decode()
+        client.cookies.set("roottrace_session", cookie)
+        client.headers.update({"X-CSRF-Token": csrf})
+
+    monkeypatch.setattr(TestClient, "__init__", init_with_test_identity)
 
 FIXTURES = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "aiops2025"
 MARKERS = {

@@ -3,7 +3,7 @@
 
 const API = "/api/v1";
 const app = document.getElementById("app");
-const state = { incidents: null, artifactsByJob: new Map(), analysis: null, poller: null };
+const state = { incidents: null, artifactsByJob: new Map(), analysis: null, poller: null, identity: null, csrf: null };
 
 const LAYERS = [
   ["application", "Application", "App and API"],
@@ -53,14 +53,80 @@ const confidence = (value) => (value && typeof value === "object" ? `${titleCase
 const summaryOf = (payload) => tidy(payload.summary || payload.probable_root_cause || payload.incident_id || "Incident");
 
 async function api(path, options) {
-  const response = await fetch(`${API}${path}`, options);
+  const requestOptions = { ...options, headers: { ...(options?.headers || {}) } };
+  if (requestOptions.method && requestOptions.method !== "GET" && state.csrf) requestOptions.headers["X-CSRF-Token"] = state.csrf;
+  const response = await fetch(`${API}${path}`, requestOptions);
   if (!response.ok) {
+    if (response.status === 401) {
+      state.identity = null;
+      state.csrf = null;
+      renderAuth();
+    }
     let detail = `${response.status} ${response.statusText}`;
     try { detail = (await response.json()).detail || detail; } catch { /* keep the status line */ }
     throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
   }
   return response.json();
 }
+
+function renderAuth() {
+  const status = document.getElementById("auth-status");
+  const action = document.getElementById("auth-action");
+  const team = document.getElementById("team-management");
+  if (!status || !action || !team) return;
+  if (!state.identity) {
+    status.textContent = "Signed out";
+    action.textContent = "Sign in with GitHub";
+    action.onclick = () => { location.href = "/auth/github"; };
+    team.hidden = true;
+    return;
+  }
+  const user = state.identity.user;
+  status.textContent = `${user.name || user.login} · ${user.role}`;
+  action.textContent = "Sign out";
+  action.onclick = async () => {
+    try {
+      await fetch("/auth/logout", { method: "POST", headers: { "X-CSRF-Token": state.csrf } });
+      state.identity = null;
+      state.csrf = null;
+      renderAuth();
+      route();
+    } catch { status.textContent = "Sign-out failed; try again"; }
+  };
+  team.hidden = user.role !== "admin";
+}
+
+async function loadIdentity() {
+  try {
+    const response = await fetch("/auth/me");
+    if (!response.ok) throw new Error("signed out");
+    const value = await response.json();
+    state.identity = value;
+    state.csrf = value.csrf_token;
+  } catch {
+    state.identity = null;
+    state.csrf = null;
+  }
+  renderAuth();
+}
+
+document.getElementById("team-management").addEventListener("click", async () => {
+  const dialog = document.getElementById("team-dialog");
+  const list = document.getElementById("team-list");
+  try {
+    const members = await api("/team/members");
+    list.innerHTML = members.map((member) => `<label class="team-member">${esc(member.name || member.login)} (@${esc(member.login)}) <select data-member="${esc(member.github_id)}">${["viewer", "engineer", "admin"].map((role) => `<option${role === member.role ? " selected" : ""}>${role}</option>`).join("")}</select></label>`).join("");
+    list.querySelectorAll("select[data-member]").forEach((select) => {
+      select.dataset.previous = select.value;
+      select.addEventListener("change", async () => {
+      try { await api(`/team/members/${encodeURIComponent(select.dataset.member)}/role`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ role: select.value }) }); }
+      catch (error) { select.value = select.dataset.previous; alert(error.message); }
+      select.dataset.previous = select.value;
+      });
+    });
+    dialog.showModal();
+  } catch (error) { list.textContent = error.message; dialog.showModal(); }
+});
 async function allIncidents(force = false) {
   if (state.incidents && !force) return state.incidents;
   const items = [];
@@ -241,7 +307,7 @@ async function renderIncident(id) {
   const components = [...new Set((p.affected_components || []).map((c) => c.component_id))];
   const title = report && components.length ? `Incident on ${components.slice(0, 3).join(", ")}` : summaryOf(p);
   const download = report ? `<button class="btn" data-download="json">Download JSON</button>${report.markdown ? '<button class="btn" data-download="md">Download Markdown</button>' : ""}` : "";
-  const replay = p.dataset_id ? '<button class="btn" id="replay">Replay analysis</button>' : "";
+  const replay = p.dataset_id && ["engineer", "admin"].includes(state.identity?.user?.role) ? '<button class="btn" id="replay">Replay analysis</button>' : "";
   const win = p.time_window || {};
   const kv = [
     ["Analysis", outcomeStatus(p.analysis_outcome)], ["Severity", esc(titleCase(p.severity || "unknown"))],
@@ -296,12 +362,14 @@ async function renderIncident(id) {
 function renderAnalyze() {
   const a = state.analysis;
   const head = pageHead([["CloudRCA", "#/"], ["Run analysis"]], "Run analysis", "Upload logs and metrics, then let the agents find the root cause. A run usually takes 3 to 10 minutes.");
+  const canAnalyze = ["engineer", "admin"].includes(state.identity?.user?.role);
   if (!a) {
-    app.innerHTML = head + `<div class="grid cols-2">
+    app.innerHTML = head + (!canAnalyze ? '<div class="alert warn"><div>Sign in with an engineer or admin account to upload and run an analysis.</div></div>' : `<div class="grid cols-2">
       ${container("Upload your logs", `<label class="drop" id="drop"><input id="file" type="file" accept=".json,.jsonl" hidden>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4M7.5 8.5 12 4l4.5 4.5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
         <b>Drop a JSON or JSONL file here, or click to choose one</b><span class="muted">For example the incident.jsonl the Splitwise collector writes.</span></label>`)}
-      ${container("Try the sample incident", `<p style="margin-top:0">A small made-up incident: a Redis database slowed down because its VM ran out of CPU. Good for a quick demo.</p><button class="btn primary" id="sample">Use the sample</button>`)}</div>`;
+      ${container("Try the sample incident", `<p style="margin-top:0">A small made-up incident: a Redis database slowed down because its VM ran out of CPU. Good for a quick demo.</p><button class="btn primary" id="sample">Use the sample</button>`)}</div>`);
+    if (!canAnalyze) return;
     const drop = document.getElementById("drop");
     const file = document.getElementById("file");
     file.addEventListener("change", () => file.files[0] && upload(file.files[0]));
@@ -318,6 +386,10 @@ function renderAnalyze() {
   const job = a.job;
   const at = !job ? 0 : job.status === "queued" ? 1 : job.status === "running" ? 2 : 3;
   const failed = job && ["failed", "cancelled"].includes(job.status);
+  if (!canAnalyze && !job) {
+    app.innerHTML = head + '<div class="alert warn"><div>Sign in with an engineer or admin account to run this analysis.</div></div>';
+    return;
+  }
   const progress = `<ol class="progress">${stages.map((s, i) => `<li class="${failed && i === at ? "fail" : i < at || (i === at && at === 3 && !failed) ? "done" : i === at ? "now" : ""}">${s}</li>`).join("")}</ol>`;
   const v = a.dataset.validation || {};
   let result = "";
@@ -327,7 +399,7 @@ function renderAnalyze() {
     const seconds = Math.round((Date.now() - a.started) / 1000);
     result = `<span class="status info"><span class="spinner"></span>The agents are working… ${Math.floor(seconds / 60)}m ${seconds % 60}s</span>`;
   } else if (failed) {
-    result = `<div class="alert bad">${ICON.bad}<div><b>The analysis ${esc(job.status)}.</b>${esc(job.error || "")}</div></div><p><button class="btn" id="retry">Retry</button> <button class="btn-link" id="reset">Analyze another file</button></p>`;
+    result = `<div class="alert bad">${ICON.bad}<div><b>The analysis ${esc(job.status)}.</b>${esc(job.error || "")}</div></div><p>${canAnalyze ? '<button class="btn" id="retry">Retry</button> ' : ""}<button class="btn-link" id="reset">Analyze another file</button></p>`;
   } else {
     const link = a.incident ? `<a class="btn primary" href="#/incidents/${esc(a.incident)}">View root cause</a>` : '<a class="btn primary" href="#/incidents">View incidents</a>';
     result = `<div class="alert ok">${ICON.ok}<div><b>Analysis ${esc(job.status)}.</b>The results are ready.</div></div><p>${link} <button class="btn-link" id="reset">Analyze another file</button></p>`;
@@ -443,4 +515,4 @@ drawToggle();
 
 window.addEventListener("hashchange", route);
 checkBackend();
-route();
+loadIdentity().then(route);

@@ -8,6 +8,7 @@ import re
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 
 import streamlit as st
 from cloudrca_backend.api import Artifact, Dataset, Job, Page
@@ -232,6 +233,15 @@ def render() -> None:
                 st.success(f"Backend status: {display_label(str(status))}")
         st.caption("All times are UTC.")
 
+    dashboard_client = client(settings)
+    if not dashboard_client.authenticated:
+        st.info("Sign in with GitHub to view team incidents or run an analysis.")
+        st.link_button("Sign in with GitHub", f"{settings.backend_url}/auth/github")
+        return
+    if page == "Analyze" and not dashboard_client.can_analyze:
+        st.info("Your viewer role can read team results. Ask an admin for engineer access to run analyses.")
+        return
+
     st.markdown(
         f'<div class="rca-head"><div class="eyebrow">CloudRCA / {page.lower()}</div><h1>{page}</h1><p>{SUBTITLES[page]}</p></div>',
         unsafe_allow_html=True,
@@ -247,7 +257,11 @@ def render() -> None:
 
 
 def client(settings: DashboardSettings) -> BackendClient:
-    return BackendClient(settings)
+    try:
+        cookie = st.context.cookies.get("roottrace_session")
+    except Exception:
+        cookie = None
+    return BackendClient(settings, settings.session_cookie or cookie)
 
 
 OUTCOME_PILL = {"rca_reported": "ok", "no_anomaly_detected": "ok", "insufficient_evidence": "warn"}
@@ -442,7 +456,7 @@ def render_analysis(settings: DashboardSettings) -> None:
 def render_job(settings: DashboardSettings, job: Job) -> None:
     status = job.status.value
     st.subheader("Analysis progress")
-    state = "running" if status in {"queued", "running"} else "error" if status == "failed" else "complete"
+    state: Literal["running", "error", "complete"] = "running" if status in {"queued", "running"} else "error" if status == "failed" else "complete"
     st.status(f"Status: {display_label(status)}", state=state)
     st.caption(f"Job: {job.job_id}")
     refresh, cancel, retry = st.columns(3)
@@ -621,8 +635,10 @@ def render_detail(settings: DashboardSettings) -> None:
         return
     payload = incident.payload
     outcome = str(payload.get("analysis_outcome", "unknown"))
-    window = payload.get("time_window") if isinstance(payload.get("time_window"), dict) else {}
-    components = [str(item.get("component_id")) for item in payload.get("affected_components", []) if isinstance(item, dict)] if isinstance(payload.get("affected_components"), list) else []
+    window_value = payload.get("time_window")
+    window: dict[str, object] = window_value if isinstance(window_value, dict) else {}
+    components_value = payload.get("affected_components")
+    components = [str(item.get("component_id")) for item in components_value if isinstance(item, dict)] if isinstance(components_value, list) else []
     title = f"Incident on {', '.join(dict.fromkeys(components[:3]))}" if components and scoped.report else incident_summary(payload)
     layers = "".join(
         f'<span class="layer-chip {layer_state(payload, identifier)}"><i></i>{name}<em>{html.escape(display_label(layer_state(payload, identifier)))}</em></span>'
@@ -685,8 +701,10 @@ def render_report(settings: DashboardSettings, incident: dict[str, object], pers
         st.caption(f"Model confidence: {confidence.get('level', 'unknown')} ({confidence.get('score', 'n/a')})")
     elif confidence is not None:
         st.caption(f"Model confidence: {confidence}")
-    chain = [item for item in report.get("causal_chain", []) if isinstance(item, dict)] if isinstance(report.get("causal_chain"), list) else []
-    alternatives = [item for item in report.get("alternative_hypotheses", []) if isinstance(item, dict)] if isinstance(report.get("alternative_hypotheses"), list) else []
+    chain_value = report.get("causal_chain")
+    alternatives_value = report.get("alternative_hypotheses")
+    chain = [item for item in chain_value if isinstance(item, dict)] if isinstance(chain_value, list) else []
+    alternatives = [item for item in alternatives_value if isinstance(item, dict)] if isinstance(alternatives_value, list) else []
     panels = []
     if chain:
         steps = "".join(f'<li><span>{index}</span>{html.escape(tidy(str(item.get("summary", ""))))}</li>' for index, item in enumerate(chain, 1))
@@ -734,7 +752,8 @@ def render_root_cause(report: dict[str, object]) -> None:
     confidence = report.get("confidence")
     level = confidence.get("level") if isinstance(confidence, dict) else confidence
     note = f" (hypothesis) · confidence {html.escape(str(level))}" if level is not None else " (hypothesis)"
-    fixes = [item for item in report.get("remediations", []) if isinstance(item, dict)] if isinstance(report.get("remediations"), list) else []
+    fixes_value = report.get("remediations")
+    fixes = [item for item in fixes_value if isinstance(item, dict)] if isinstance(fixes_value, list) else []
     rows = "".join(
         f'<li><span class="fix-kind">{html.escape(str(item.get("kind", "")))}</span> {html.escape(tidy(str(item.get("action", ""))))}'
         f'<br><span class="fix-why">{html.escape(tidy(str(item.get("rationale", ""))))}</span></li>'
@@ -748,7 +767,8 @@ def render_root_cause(report: dict[str, object]) -> None:
 
 
 def render_timeline(payload: dict[str, object]) -> None:
-    timeline = [item for item in payload.get("timeline", []) if isinstance(item, dict)] if isinstance(payload.get("timeline"), list) else []
+    timeline_value = payload.get("timeline")
+    timeline = [item for item in timeline_value if isinstance(item, dict)] if isinstance(timeline_value, list) else []
     st.subheader("Timeline")
     if not timeline:
         st.info("No canonical timeline is persisted for this incident.")

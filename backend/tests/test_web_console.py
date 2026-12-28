@@ -17,7 +17,8 @@ def test_api_serves_the_browser_console(tmp_path: Path) -> None:
         response = client.get(f"/ui/{asset}")
         assert response.status_code == 200 and marker in response.text
     script = client.get("/ui/app.js").text
-    assert 'p.dataset_id ? \'<button class="btn" id="replay">Replay analysis</button>\' : ""' in script
+    assert 'p.dataset_id && ["engineer", "admin"].includes(state.identity?.user?.role)' in script
+    assert '"/auth/me"' in script and '"/auth/logout"' in script
     assert 'api(`/datasets/${encodeURIComponent(datasetId)}/analysis`, { method: "POST" })' in script
     assert 'filename: "Replay of " + title' in script
     assert 'location.hash = "#/analyze";' in script and "poll();" in script

@@ -27,6 +27,7 @@ class DashboardSettings(BaseModel):
 
     backend_url: str = Field(default="http://127.0.0.1:8000")
     timeout_seconds: float = Field(default=5.0, gt=0, le=60)
+    session_cookie: str | None = Field(default=None, repr=False, exclude=True)
 
     @field_validator("backend_url")
     @classmethod
@@ -39,7 +40,10 @@ class DashboardSettings(BaseModel):
 
     @classmethod
     def from_environment(cls) -> DashboardSettings:
-        return cls(backend_url=os.getenv("CLOUDRCA_BACKEND_URL", "http://127.0.0.1:8000"))
+        return cls(
+            backend_url=os.getenv("CLOUDRCA_BACKEND_URL", "http://127.0.0.1:8000"),
+            session_cookie=os.getenv("CLOUDRCA_BACKEND_SESSION_COOKIE") or None,
+        )
 
 
 class BackendClientError(RuntimeError):
@@ -49,8 +53,27 @@ class BackendClientError(RuntimeError):
 class BackendClient:
     """Small client boundary used by Streamlit pages."""
 
-    def __init__(self, settings: DashboardSettings) -> None:
+    def __init__(self, settings: DashboardSettings, session_cookie: str | None = None) -> None:
         self._settings = settings
+        self._session_cookie = session_cookie or settings.session_cookie
+        self._csrf_token: str | None = None
+        self.user: dict[str, object] | None = None
+        if self._session_cookie:
+            try:
+                identity = self.get_json("/auth/me")
+                self._csrf_token = str(identity["csrf_token"])
+                user = identity.get("user")
+                self.user = user if isinstance(user, dict) else None
+            except (BackendClientError, KeyError):
+                self._csrf_token = None
+
+    @property
+    def authenticated(self) -> bool:
+        return self._session_cookie is not None and self._csrf_token is not None
+
+    @property
+    def can_analyze(self) -> bool:
+        return bool(self.user and self.user.get("role") in {"engineer", "admin"})
 
     def health(self) -> dict[str, object]:
         return self.get_json("/healthz")
@@ -126,6 +149,10 @@ class BackendClient:
         return f"{self._settings.backend_url}{path}"
 
     def _request_payload(self, request: Request) -> object:
+        if self._session_cookie:
+            request.add_header("Cookie", f"roottrace_session={self._session_cookie}")
+        if request.get_method() not in {"GET", "HEAD", "OPTIONS"} and self._csrf_token:
+            request.add_header("X-csrf-token", self._csrf_token)
         try:
             with urlopen(request, timeout=self._settings.timeout_seconds) as response:  # noqa: S310 - configured local API URL
                 payload: object = json.loads(response.read().decode("utf-8"))
