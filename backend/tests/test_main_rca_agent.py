@@ -12,13 +12,21 @@ import pytest
 from cloudrca_backend.contracts import ComponentRef, EvidenceReference, Layer, TimeWindow
 from cloudrca_backend.correlation import CorrelationGraph
 from cloudrca_backend.incident_grouping import CandidateIncident, GroupingRationale, GroupingReasonType
-from cloudrca_backend.main_rca_agent import MainRcaAgent, MainRcaError, MainRcaRequest, load_main_rca_runtime_config
+from cloudrca_backend.main_rca_agent import (
+    MainRcaAgent,
+    MainRcaError,
+    MainRcaRequest,
+    fallback_config,
+    load_main_rca_runtime_config,
+)
+from cloudrca_backend.pipeline import production_agents
 from cloudrca_backend.settings import Profile, Settings, SettingsError
 from cloudrca_backend.specialist_runtime import (
     JCodeConfigurationError,
     JCodeProviderError,
     JCodeResponse,
     JCodeSession,
+    JCodeTimeoutError,
     SpecialistFailureCode,
     SpecialistRuntimeConfig,
     TokenUsage,
@@ -71,7 +79,6 @@ def test_invalid_citation_repairs_then_fails_closed() -> None:
 
 
 def test_timeout_is_typed() -> None:
-    from cloudrca_backend.specialist_runtime import JCodeTimeoutError
     with pytest.raises(MainRcaError) as error:
         MainRcaAgent(config(), Transport([JCodeTimeoutError("late")])).analyze(request())
     assert error.value.code is SpecialistFailureCode.TIMEOUT
@@ -126,3 +133,57 @@ def test_repeated_temporary_provider_errors_end_in_typed_failure(monkeypatch: py
         MainRcaAgent(runtime_config, transport).analyze(request())
     assert error.value.code is SpecialistFailureCode.PROVIDER
     assert delays == [1, 2]
+
+
+class ModelTransport:
+    """Each model has its own scripted actions, so a test can see which one was asked."""
+
+    def __init__(self, actions: dict[str, list[str | Exception]]) -> None:
+        self.actions = actions
+        self.asked: list[str] = []
+
+    @contextmanager
+    def session(self, runtime_config: SpecialistRuntimeConfig, correlation_id: str) -> Iterator[JCodeSession]:
+        del correlation_id
+        self.asked.append(runtime_config.model)
+        yield Session(self.actions[runtime_config.model])
+
+
+def backup() -> SpecialistRuntimeConfig | None:
+    return fallback_config(config(), config().model_copy(update={"model": "backup-model", "provider_profile": "cloudrca-backup"}))
+
+
+@pytest.mark.parametrize("failure", [JCodeProviderError("429 Too Many Requests: quota"), JCodeTimeoutError("late")])
+def test_backup_model_answers_when_the_main_model_is_unavailable(failure: Exception) -> None:
+    main = config().model_copy(update={"max_retries": 2})
+    transport = ModelTransport({"glm-5.3": [failure], "backup-model": [report()]})
+    result = MainRcaAgent(main, transport, fallback=backup()).analyze(request())
+    assert transport.asked == ["glm-5.3", "backup-model"]
+    assert result.report.runtime.model == result.metadata.model == "backup-model"
+
+
+def test_backup_model_is_not_used_for_bad_credentials_or_invalid_reports() -> None:
+    for actions in ([JCodeConfigurationError("check GEMINI_API_KEY")], [report("unknown"), report("unknown")]):
+        transport = ModelTransport({"glm-5.3": actions, "backup-model": [report()]})
+        with pytest.raises(MainRcaError):
+            MainRcaAgent(config(), transport, fallback=backup()).analyze(request())
+        assert transport.asked == ["glm-5.3"]
+
+
+def test_backup_answer_is_checked_like_any_other_and_needs_a_different_model() -> None:
+    transport = ModelTransport({"glm-5.3": [JCodeProviderError("503")], "backup-model": [report("unknown"), report("unknown")]})
+    with pytest.raises(MainRcaError, match="outside"):
+        MainRcaAgent(config(), transport, fallback=backup()).analyze(request())
+    assert fallback_config(config(), config()) is None
+
+
+@pytest.mark.parametrize(("setting", "expected"), [("on", "backup-model"), ("off", None)])
+def test_production_agents_take_the_backup_from_the_specialist_settings(setting: str, expected: str | None) -> None:
+    agent = production_agents({
+        "CLOUDRCA_PROFILE": "test", "CLOUDRCA_DATA_DIR": "data", "CLOUDRCA_KNOWLEDGE_DIR": "knowledge", "CLOUDRCA_JCODE_BINARY": "jcode",
+        "CLOUDRCA_QWEN_PROVIDER_PROFILE": "cloudrca-backup", "CLOUDRCA_QWEN_BASE_URL": "http://localhost:1/v1", "CLOUDRCA_QWEN_MODEL": "backup-model",
+        "CLOUDRCA_GLM_PROVIDER_PROFILE": "cloudrca-main", "CLOUDRCA_GLM_BASE_URL": "http://localhost:2/v1", "CLOUDRCA_GLM_MODEL": "main-model",
+        "CLOUDRCA_MAIN_RCA_FALLBACK": setting,
+    }).main_rca
+    assert isinstance(agent, MainRcaAgent)
+    assert (agent._fallback.model if agent._fallback else None) == expected

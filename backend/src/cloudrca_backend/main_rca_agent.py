@@ -127,6 +127,18 @@ def load_main_rca_runtime_config(settings: Settings, environ: Mapping[str, str])
     return config
 
 
+def fallback_config(main: SpecialistRuntimeConfig, specialist: SpecialistRuntimeConfig) -> SpecialistRuntimeConfig | None:
+    """Run the main agent's limits on the specialists' model, unless both already use the same one."""
+    if (main.provider_base_url, main.model) == (specialist.provider_base_url, specialist.model):
+        return None
+    return main.model_copy(update={
+        "provider_profile": specialist.provider_profile,
+        "provider_base_url": specialist.provider_base_url,
+        "model": specialist.model,
+        "api_key_env": specialist.api_key_env,
+    })
+
+
 def _event_ref(node_id: str) -> str:
     return node_id.removeprefix("event:")
 
@@ -488,30 +500,48 @@ class MainRcaAgent:
         transport: JCodeTransport,
         clock: Callable[[], float] = time.perf_counter,
         logger: EventLogger | None = None,
+        fallback: SpecialistRuntimeConfig | None = None,
     ) -> None:
-        self._config, self._transport, self._clock = config, transport, clock
+        self._config, self._transport, self._clock, self._fallback = config, transport, clock, fallback
         self._logger = logger if logger is not None else structlog.get_logger("cloudrca.main_rca")
 
     def analyze(self, request: MainRcaRequest) -> MainRcaResult:
-        correlation_id = request.correlation_id or str(uuid4())
-        started, repairs, usage, session_id = self._clock(), 0, TokenUsage(), None
-        prompt = build_main_rca_prompt(request, self._config.prompt_version)
-        if len(prompt) > self._config.max_prompt_characters:
+        correlation_id, started = request.correlation_id or str(uuid4()), self._clock()
+        if self._fallback is None:
+            return self._run(request, self._config, correlation_id, started)
+        try:
+            # JCode already retries a busy provider for over a minute, so one failed call is enough to switch.
+            return self._run(request, self._config.model_copy(update={"max_retries": 0}), correlation_id, started)
+        except MainRcaError as exc:
+            if exc.code not in {SpecialistFailureCode.PROVIDER, SpecialistFailureCode.TIMEOUT}:
+                raise
+            self._logger.info(
+                "main_rca_fallback", correlation_id=correlation_id, reason=exc.code.value,
+                model=self._config.model, fallback_model=self._fallback.model,
+            )
+        return self._run(request, self._fallback, correlation_id, started)
+
+    def _run(
+        self, request: MainRcaRequest, config: SpecialistRuntimeConfig, correlation_id: str, started: float
+    ) -> MainRcaResult:
+        repairs, usage, session_id = 0, TokenUsage(), None
+        prompt = build_main_rca_prompt(request, config.prompt_version)
+        if len(prompt) > config.max_prompt_characters:
             raise MainRcaError(SpecialistFailureCode.CONTEXT_LIMIT, "main RCA prompt exceeds configured context limit")
         try:
-            with self._transport.session(self._config, correlation_id) as session:
+            with self._transport.session(config, correlation_id) as session:
                 current = prompt
                 while True:
                     response = complete_with_retries(
                         session,
                         current,
-                        self._config.timeout_seconds,
-                        max_retries=self._config.max_retries,
-                        backoff_seconds=self._config.retry_backoff_seconds,
+                        config.timeout_seconds,
+                        max_retries=config.max_retries,
+                        backoff_seconds=config.retry_backoff_seconds,
                     )
                     session_id, usage = response.session_id, usage.plus(response.usage)
                     try:
-                        report = validate_main_rca_report(unwrap_code_fence(response.text), request, self._config)
+                        report = validate_main_rca_report(unwrap_code_fence(response.text), request, config)
                         break
                     except ValueError as exc:
                         # Log only issue types, field paths, and sizes: never the prompt, response, or evidence text.
@@ -519,30 +549,30 @@ class MainRcaAgent:
                         self._logger.info(
                             "main_rca_validation_failed",
                             correlation_id=correlation_id,
-                            provider_profile=self._config.provider_profile,
-                            model=self._config.model,
+                            provider_profile=config.provider_profile,
+                            model=config.model,
                             attempt=repairs + 1,
                             response_characters=len(response.text),
                             issue_count=len(issues),
                             issues=list(issues[:20]),
                         )
-                        if repairs >= self._config.max_repair_attempts:
+                        if repairs >= config.max_repair_attempts:
                             raise MainRcaError(SpecialistFailureCode.INVALID_OUTPUT, str(exc)) from exc
                         repairs += 1
                         current = _repair_prompt(
                             prompt,
                             _excerpt(response.text),
                             _excerpt(str(exc)),
-                            self._config.prompt_version,
+                            config.prompt_version,
                             "RCAReport",
                         )
-                        if len(current) > self._config.max_prompt_characters:
+                        if len(current) > config.max_prompt_characters:
                             self._logger.info(
                                 "main_rca_repair_prompt_too_large",
                                 correlation_id=correlation_id,
                                 prompt_characters=len(prompt),
                                 repair_prompt_characters=len(current),
-                                max_prompt_characters=self._config.max_prompt_characters,
+                                max_prompt_characters=config.max_prompt_characters,
                             )
                             raise MainRcaError(SpecialistFailureCode.CONTEXT_LIMIT, "main RCA repair prompt exceeds configured context limit")
         except MainRcaError:
@@ -553,4 +583,4 @@ class MainRcaAgent:
             raise MainRcaError(SpecialistFailureCode.CONFIGURATION, str(exc)) from exc
         except JCodeProviderError as exc:
             raise MainRcaError(SpecialistFailureCode.PROVIDER, str(exc)) from exc
-        return MainRcaResult(report, MainRcaMetadata(correlation_id, self._config.provider_profile, self._config.model, self._config.prompt_version, max(0, (self._clock() - started) * 1000), repairs, usage, session_id))
+        return MainRcaResult(report, MainRcaMetadata(correlation_id, config.provider_profile, config.model, config.prompt_version, max(0, (self._clock() - started) * 1000), repairs, usage, session_id))

@@ -73,6 +73,8 @@ def run_roottrace(scenario: Scenario, environ: dict[str, str] | None = None) -> 
     started = time.perf_counter()
     values = dict(os.environ if environ is None else environ)
     values.setdefault("CLOUDRCA_ROUTING_CONFIG", str(DEFAULT_ROUTING))
+    # Both sides must use the named model, so a quota error counts as a failure here instead of switching models.
+    values["CLOUDRCA_MAIN_RCA_FALLBACK"] = "off"
 
     def loader(dataset_id: str) -> tuple[str, bytes] | None:
         if dataset_id == scenario.name:
