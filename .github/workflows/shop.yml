@@ -1,0 +1,53 @@
+name: Shop
+
+on:
+  pull_request:
+    paths: ["examples/microservices-lab/**", ".github/workflows/shop.yml"]
+  push:
+    branches: [main]
+    paths: ["examples/microservices-lab/**", ".github/workflows/shop.yml"]
+  workflow_dispatch:
+    inputs:
+      action:
+        description: What to do on AWS
+        type: choice
+        options: [deploy, rollback, history]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: examples/microservices-lab
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
+      - run: uv venv --python 3.12 && uv pip install -r requirements-dev.txt
+      - run: .venv/bin/python -m pytest tests
+
+  aws:
+    needs: test
+    # Skipped until ./shop.sh up has created the server and its role is saved as a repository variable.
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.SHOP_DEPLOY_ROLE != ''
+    runs-on: ubuntu-latest
+    concurrency: shop-aws # one deployment at a time
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      SHOP_INSTANCE_ID: ${{ vars.SHOP_INSTANCE_ID }}
+      ACTION: ${{ inputs.action || 'deploy' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.SHOP_DEPLOY_ROLE }}
+          aws-region: ${{ vars.SHOP_AWS_REGION }}
+      - name: Run on the server and keep the change record
+        shell: bash
+        run: |
+          examples/microservices-lab/aws/shop.sh "$ACTION" "$GITHUB_SHA" | tee record.json
+          { echo '```json'; cat record.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

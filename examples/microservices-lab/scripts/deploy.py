@@ -142,7 +142,9 @@ def _start(ports: dict[str, int]) -> bool:
     pids: dict[str, int] = {}
     instance = uuid4().hex
     for name, port in ports.items():
-        command = [sys.executable, "-m", "uvicorn", f"{name}.app:app", "--app-dir", str(APP), "--host", "127.0.0.1"]
+        # Only the gateway may be opened to other machines, and only where the server asks for it.
+        host = os.environ.get("SHOP_GATEWAY_HOST", "127.0.0.1") if name == "gateway" else "127.0.0.1"
+        command = [sys.executable, "-m", "uvicorn", f"{name}.app:app", "--app-dir", str(APP), "--host", host]
         with (APP / "logs" / f"{name}.jsonl").open("ab") as out, (APP / "logs" / f"{name}.err").open("ab") as err:
             process = subprocess.Popen(
                 [*command, "--port", str(port), "--no-access-log", "--log-level", "critical",

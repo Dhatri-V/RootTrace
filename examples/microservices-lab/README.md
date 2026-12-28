@@ -110,6 +110,24 @@ Each deployment and rollback prints one JSON change record and adds it to `.depl
 
 The command exits with 0 when the services start and 1 otherwise. A rollback never returns to a version that failed to start or was already rolled back.
 
+## Run it on AWS
+
+One small server (`t4g.micro`) runs the three services. Their logs go to the CloudWatch log group `/roottrace-shop`, and the alarm `roottrace-shop-orders-failing` fires when three orders fail within a minute. Only your own address can open the shop, and there is no SSH.
+
+You need the AWS CLI, Terraform and an AWS sign-in that may create these resources. From this directory:
+
+```bash
+aws/shop.sh up          # create it; Terraform shows the plan and asks first
+aws/shop.sh deploy      # run the latest main
+aws/shop.sh rollback    # return to the previous working version
+aws/shop.sh history     # print every change record
+aws/shop.sh down        # delete everything, including saved orders
+```
+
+It costs money while it exists, so run `down` after the demo. `up` prints three `gh variable set` commands. Once those are set, `.github/workflows/shop.yml` tests and deploys every push to `main` that changes the shop, and each run's summary shows the change record. GitHub signs in with a short-lived identity, so no AWS key is stored, and its role can only run the deploy, rollback and history commands. Only commits on `main` can be deployed.
+
+If your address changes, run `up` again. Set `ALLOWED_CIDR` to allow a different range, `AWS_PROFILE` for another sign-in (default `cloudrca-login`) and `AWS_REGION` for another region (default `ap-southeast-2`). If the account already has a GitHub identity provider, set `TF_VAR_create_github_provider=false`. The services do not start again after a server restart; run `deploy`.
+
 ## Safe local fault injection
 
 The standard-library scripts in `scripts\faults\` are dry-run by default. They accept
