@@ -1,5 +1,5 @@
 #!/bin/bash
-# Installed on the server as /usr/local/bin/shop. Usage: shop deploy [main|<commit>] | rollback | history
+# Installed on the server as /usr/local/bin/shop. Usage: shop deploy [main|<commit>] | rollback [<running commit>] | history
 set -euo pipefail
 repo="${SHOP_REPO:-/opt/roottrace}" python="${SHOP_PYTHON:-/opt/shop-python}/bin/python"
 action="$1" commit="${2:-main}"
@@ -28,5 +28,6 @@ fi
 export SHOP_GATEWAY_HOST=0.0.0.0
 target=()
 [ "$action" = deploy ] && target=("$commit")
+[ "$action" = rollback ] && [ "$commit" != main ] && target=("$commit") # refuse if another commit is running
 # Its own scope keeps the shop running after this command, or the agent that ran it, ends.
 exec systemd-run --scope --quiet --uid=shop --gid=shop "$python" scripts/deploy.py "$action" ${target[@]+"${target[@]}"}

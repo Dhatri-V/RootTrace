@@ -4,6 +4,8 @@
 
 Built by team **RootTrace** for **CODERED'26** (BMS Institute of Technology and Management), Niveus Solutions track, problem statement 2.
 
+**See the full life cycle:** [from a commit to a verified fix, with proof for each stage](docs/sdlc.md).
+
 ## Quick start
 
 **Prerequisites:** Python 3.12 (`>=3.12,<3.13`) and `uv`.
@@ -112,7 +114,7 @@ The active application and CI are Python-only. Running the project does **not** 
 
 ## Input data
 
-Use the web console (or API) to upload AIOps2025-shaped JSON or JSONL log/metric records (up to 10 MiB). Records the normalizer does not recognize are counted as rejected and reported in the job summary. Logs/datasets are uploaded to this system; there is no live AWS or CloudWatch ingestion. Keep credentials, production logs, and personally identifiable data out of the repository.
+Use the web console (or API) to upload AIOps2025-shaped JSON or JSONL log/metric records (up to 10 MiB). Records the normalizer does not recognize are counted as rejected and reported in the job summary. For the demo shop on AWS, `examples/microservices-lab/aws/shop.sh watch` also sends its CloudWatch logs to RootTrace when its alarm fires. Keep credentials, production logs, and personally identifiable data out of the repository.
 
 The committed fixtures are sanitized, reduced examples for deterministic tests. Dataset provenance and compatibility notes are in [docs/dataset-validation](docs/dataset-validation).
 
@@ -221,7 +223,7 @@ The scorecard reports which pipeline stages have deterministic fixture coverage.
 
 ## Limitations
 
-- Input is uploaded data, not a live CloudWatch/AWS integration.
+- Live CloudWatch input works only for the demo shop in `examples/microservices-lab`. Other apps need their logs uploaded.
 - Provider-backed analysis requires your own configured, reachable provider endpoint and credentials. Automated tests script the LLM responses from each prompt's input; they verify pipeline wiring and evidence validation, not live model behavior.
 - Each job analyzes at most `CLOUDRCA_PIPELINE_MAX_INCIDENTS` incidents (default 10, highest severity first); the rest are stored as `not_analyzed` and the job is marked `partial`. Knowledge-base retrieval is not yet passed to the main RCA step.
 - Jobs run in-process inside the API; a long LLM-backed job occupies that process until it finishes.
@@ -261,6 +263,7 @@ RootTrace builds on CloudRCA. The early job API and persistence, the main RCA ag
 
 ## Further documentation
 
+- [Software life cycle (SDLC)](docs/sdlc.md)
 - [Development setup](docs/development.md)
 - [Dataset validation and provenance](docs/dataset-validation)
 - [Architecture decisions](docs/architecture)

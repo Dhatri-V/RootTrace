@@ -249,9 +249,11 @@ def deploy(ref: str, ports: dict[str, int]) -> Record:
         return _release(commit, ports, records(), {"action": "deploy"})
 
 
-def rollback(ports: dict[str, int]) -> Record:
+def rollback(ports: dict[str, int], expected: str | None = None) -> Record:
     with _lock():
         history = records()
+        if expected and (not history or history[-1]["commit"] != expected):
+            raise DeployError("A different commit is running now, so nothing was rolled back.")
         target = rollback_target(history)
         expected_version = os.environ.get("ROOTTRACE_EXPECT_ROLLBACK_VERSION")
         if expected_version and expected_version != target["version"]:
@@ -272,7 +274,9 @@ def main() -> int:
     )
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("deploy", help="run a commit").add_argument("ref", nargs="?", default="HEAD")
-    commands.add_parser("rollback", help="return to the previous working version")
+    commands.add_parser("rollback", help="return to the previous working version").add_argument(
+        "expected", nargs="?", help="full commit that must be running, or nothing is changed"
+    )
     commands.add_parser("history", help="print every change record")
     commands.add_parser("stop", help="stop the shop and keep its data")
     args = parser.parse_args()
@@ -289,7 +293,7 @@ def main() -> int:
             with _lock():
                 stop()
             return 0
-        record = deploy(args.ref, ports) if args.command == "deploy" else rollback(ports)
+        record = deploy(args.ref, ports) if args.command == "deploy" else rollback(ports, args.expected)
     except DeployError as error:
         print(error, file=sys.stderr)
         return 1
