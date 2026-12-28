@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import os
 import tempfile
+import time
 from collections import Counter
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import Protocol, cast
@@ -22,7 +23,14 @@ from .correlation import CorrelationConfig, CorrelationGraph, CrossLayerCorrelat
 from .database_agent import DatabaseAgent
 from .hypervisor_agent import HypervisorAgent
 from .incident_grouping import CandidateIncident, GroupingConfig, IncidentGrouper
-from .main_rca_agent import MainRcaAgent, MainRcaError, MainRcaRequest, MainRcaResult, load_main_rca_runtime_config
+from .main_rca_agent import (
+    MainRcaAgent,
+    MainRcaError,
+    MainRcaMetadata,
+    MainRcaRequest,
+    MainRcaResult,
+    load_main_rca_runtime_config,
+)
 from .normalization import SourceRecord, normalize_batch, read_aiops2025_records
 from .orchestration import (
     AnalysisBatch,
@@ -45,6 +53,7 @@ from .routing import (
 from .settings import SettingsError, load_settings
 from .specialist_runtime import (
     JCodeCliTransport,
+    SpecialistExecutionMetadata,
     SpecialistFailureCode,
     SpecialistRuntime,
     load_specialist_runtime_config,
@@ -98,6 +107,8 @@ class IncidentAnalysis:
     graph: CorrelationGraph | None = None
     report: dict[str, object] | None = None
     signals: tuple[AnomalySignal, ...] | None = None
+    main_rca: MainRcaMetadata | None = None
+    duration_ms: float | None = None
 
 
 def production_agents(environ: Mapping[str, str] | None = None) -> AnalysisAgents:
@@ -153,6 +164,16 @@ def incident_topology(events: tuple[RoutedEvent, ...]) -> TopologyResolution:
         relationships=tuple(sorted(merged.values(), key=lambda relationship: relationship.relationship_id)),
         unavailable=tuple(unavailable[key] for key in sorted(unavailable)),
     )
+
+
+def _usage(metadata: SpecialistExecutionMetadata | MainRcaMetadata | None) -> dict[str, object]:
+    """Time and tokens of one agent; None means the value was not reported, never zero."""
+    return {
+        "model": metadata.model if metadata else None,
+        "duration_ms": round(metadata.duration_ms) if metadata else None,
+        "input_tokens": metadata.usage.input_tokens if metadata else None,
+        "output_tokens": metadata.usage.output_tokens if metadata else None,
+    }
 
 
 def _failed(error: str, artifacts: tuple[tuple[ArtifactKind, dict[str, object]], ...] = ()) -> AnalysisResult:
@@ -243,7 +264,9 @@ class RcaPipeline:
                     )
                 )
             else:
-                analyses.append(self._analyze(incident, events, agents, dataset_id))
+                started = time.perf_counter()
+                analysis = self._analyze(incident, events, agents, dataset_id)
+                analyses.append(replace(analysis, duration_ms=(time.perf_counter() - started) * 1000))
 
         outcomes = Counter(item.outcome.value for item in analyses)
         summary.update(stage="completed", incidents=len(analyses), outcomes=dict(sorted(outcomes.items())))
@@ -347,7 +370,7 @@ class RcaPipeline:
         explanation = str(result.report.uncertainty or "")
         if workflow and workflow.status is not WorkflowStatus.SUCCESS and not explanation:
             explanation = f"Some specialists failed ({', '.join(failed_codes)})."
-        return IncidentAnalysis(incident, events, IncidentOutcome.REPORTED, explanation, workflow, graph, report, signals)
+        return IncidentAnalysis(incident, events, IncidentOutcome.REPORTED, explanation, workflow, graph, report, signals, result.metadata)
 
     @staticmethod
     def _status(analyses: list[IncidentAnalysis], configuration_error: str | None) -> tuple[JobStatus, str | None]:
@@ -382,6 +405,10 @@ class RcaPipeline:
             "summary": str(report["probable_root_cause"]) if report else analysis.explanation,
             "uncertainty": analysis.explanation or None,
         }
+        if analysis.duration_ms is not None:
+            payload["duration_ms"] = round(analysis.duration_ms)
+        if analysis.outcome in {IncidentOutcome.REPORTED, IncidentOutcome.RCA_FAILED}:
+            payload["main_rca_usage"] = _usage(analysis.main_rca)
         if analysis.signals is not None:
             payload["anomaly_signals"] = {
                 "count": len(analysis.signals),
@@ -398,6 +425,7 @@ class RcaPipeline:
                         "status": item.status.value,
                         "attempt_count": item.attempt_count,
                         "error_code": item.error_code.value if item.error_code else None,
+                        **_usage(item.metadata),
                     }
                     for item in analysis.workflow.executions
                 ],

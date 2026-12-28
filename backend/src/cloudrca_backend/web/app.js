@@ -431,7 +431,7 @@ function walkthrough(incident, data) {
   for (const [code, layer, name] of [["A1", "database", "Database agent"], ["A2", "vm_guest_os", "VM agent"], ["A3", "host_hypervisor", "Hypervisor agent"]]) {
     const run = executions[code];
     if (!run) { steps.push([`${name} (${code})`, "skipped", [`Not run: no ${layerName(layer)} data in this incident.`]]); continue; }
-    const lines = [`Finished with status ${titleCase(run.status)} after ${run.attempt_count ?? 1} attempt(s).`];
+    const lines = [`Finished with status ${titleCase(run.status)} after ${run.attempt_count ?? 1} attempt(s).`, ...usageLine(run)];
     for (const finding of data.findings.filter((f) => f.payload.specialist === code)) {
       const detail = finding.payload.finding || {};
       lines.push(`Found ${titleCase(detail.error_type || "an issue")}, confidence ${confidence(detail.confidence)}.`);
@@ -448,6 +448,7 @@ function walkthrough(incident, data) {
   } else {
     steps.push(["Main RCA agent", "done", [
       ...(report.runtime && report.runtime.model ? [`Model: ${report.runtime.model}.`] : []),
+      ...usageLine(incident.payload.main_rca_usage),
       `Named the root cause with confidence ${confidence(report.confidence)} and proposed ${(report.remediations || []).length} fixes.`,
       "Every claim cites log lines from the input; an answer that cites an unknown line is rejected.",
     ]]);
@@ -462,6 +463,21 @@ function parseUtcMs(value) {
   if (typeof value === "string" && value.trim()) return Date.parse(value);
   return Number.NaN;
 }
+function duration(ms) {
+  if (!Number.isFinite(ms)) return "Not recorded";
+  const seconds = Math.round(ms / 1000);
+  return ms < 1000 ? "Under 1s" : seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+// Tokens the providers reported. A missing count is said out loud, never shown as zero.
+function tokenText(usages) {
+  if (!usages.length || usages.every((u) => u.input_tokens === undefined && u.output_tokens === undefined)) return "Not recorded";
+  const sum = (key) => usages.reduce((total, u) => total + (Number.isFinite(u[key]) ? u[key] : 0), 0);
+  const counts = usages.flatMap((u) => [u.input_tokens, u.output_tokens]);
+  if (!counts.some(Number.isFinite)) return "Not reported";
+  return `${counts.every(Number.isFinite) ? "" : "At least "}${sum("input_tokens").toLocaleString("en")} in, ${sum("output_tokens").toLocaleString("en")} out`;
+}
+const agentUsages = (p) => [...(p.specialist_workflow?.executions || []), ...(p.main_rca_usage ? [p.main_rca_usage] : [])];
+const usageLine = (u) => (u && Number.isFinite(u.duration_ms) ? [`Time: ${duration(u.duration_ms)}. Tokens: ${tokenText([u])}.`] : []);
 function incidentImpact(p, events, win) {
   let criticalCount = 0;
   let errorCount = 0;
@@ -578,6 +594,7 @@ async function renderIncident(id) {
     ["Root cause layer", report ? `<span class="badge red">${esc(layerName(report.root_cause_layer))}</span>` : "—"],
     ["Root cause component", report ? `<span class="mono">${esc(report.root_cause_component?.component_id || "—")}</span>` : "—"],
     ["Confidence", esc(report ? confidence(report.confidence) : "—")], ["Model", esc(report?.runtime?.model || "—")],
+    ["Analysis time", esc(duration(p.duration_ms))], ["AI tokens used", esc(tokenText(agentUsages(p)))],
   ].map(([k, v]) => `<div><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
   const impactKv = [
     ["Impact level", `<span class="${impact.badgeClass}">${esc(impact.level)}</span>`],

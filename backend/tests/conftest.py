@@ -112,6 +112,7 @@ class ScriptedJCode:
 
     def __init__(self, failures: dict[str, list[str | Exception]] | None = None) -> None:
         self.failures = failures or {}
+        self.usage = TokenUsage()
         self.prompts: dict[str, list[dict[str, Any]]] = {name: [] for name in MARKERS}
 
     def respond(self, prompt: str) -> str:
@@ -142,7 +143,7 @@ class _Session:
 
     def complete(self, prompt: str, timeout_seconds: float) -> JCodeResponse:
         del timeout_seconds
-        return JCodeResponse(text=self._transport.respond(prompt), session_id="scripted", model="scripted", usage=TokenUsage())
+        return JCodeResponse(text=self._transport.respond(prompt), session_id="scripted", model="scripted", usage=self._transport.usage)
 
 
 def runtime_config(model: str) -> SpecialistRuntimeConfig:
