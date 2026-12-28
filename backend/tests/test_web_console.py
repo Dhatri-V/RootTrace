@@ -54,13 +54,22 @@ def test_saved_example_is_complete_labelled_and_needs_no_ai(tmp_path: Path) -> N
 def test_failure_graph_tab_can_draw_the_saved_example(tmp_path: Path) -> None:
     client = TestClient(create_app(tmp_path / "jobs.sqlite3"))
     script = client.get("/ui/app.js").text
-    assert '["graph", "Failure graph"]' in script and "const GRAPH_MAX_EDGES = 30;" in script
+    assert 'aria-label="Failure map"' in script and "Play the failure" in script and "const GRAPH_MAX_EDGES = 30;" in script
     artifacts = client.get("/ui/example.json").json()["artifacts"]
     graph = next(a["payload"] for a in artifacts if a["kind"] == "graph")
     report = next(a["payload"] for a in artifacts if a["kind"] == "report")
     drawn = {node["event_id"] for node in graph["nodes"]}
     # Every causal step needs two graph events, or the highlighted path would have a gap.
     assert all(len({ref["reference_id"] for ref in step["evidence"]} & drawn) >= 2 for step in report["causal_chain"])
+
+
+def test_incident_page_shows_the_answer_before_the_numbers(tmp_path: Path) -> None:
+    script = TestClient(create_app(tmp_path / "jobs.sqlite3")).get("/ui/app.js").text
+    page = script[script.index("const facts = [") :]
+    order = [page.index(part) for part in ("${failureMap()}", 'id="data-panel"', 'id="panel"')]
+    assert order == sorted(order)
+    tabs = script[script.index("const tabs = [") :]
+    assert tabs.index('["evidence"') < tabs.index('["details", "Details and score"]')  # the numbers are the last tab
 
 
 def test_browser_console_includes_severity_and_business_impact_summary(tmp_path: Path) -> None:
