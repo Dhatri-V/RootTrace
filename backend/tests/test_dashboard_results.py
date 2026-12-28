@@ -24,6 +24,7 @@ from cloudrca_backend.dashboard import (
 )
 from cloudrca_backend.pipeline import RcaPipeline
 from cloudrca_backend.routing import load_routing_config
+from conftest import signed_test_cookie
 from streamlit.testing.v1 import AppTest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -67,8 +68,15 @@ def test_incident_evidence_is_scoped_to_its_job_and_incident() -> None:
     assert scoped.report is not None and scoped.report.artifact_id == "a-report"
     assert job_run_summary(artifacts) == {"normalization": {"accepted": 1}}
     assert job_run_summary([]) == {}
-    assert [outcome_tone(item) for item in ("rca_reported", "no_anomaly_detected", "insufficient_evidence", "rca_failed", "not_analyzed")] == [
-        "success", "success", "info", "error", "error",
+    assert [
+        outcome_tone(item)
+        for item in ("rca_reported", "no_anomaly_detected", "insufficient_evidence", "rca_failed", "not_analyzed")
+    ] == [
+        "success",
+        "success",
+        "info",
+        "error",
+        "error",
     ]
 
 
@@ -89,14 +97,19 @@ def test_client_reads_job_artifacts(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @contextmanager
-def pipeline_api(tmp_path: Path, agents: Any) -> Iterator[str]:
+def pipeline_api(tmp_path: Path, agents: Any) -> Iterator[tuple[str, Any]]:
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     port = listener.getsockname()[1]
     listener.close()
     database = tmp_path / "api.sqlite3"
-    runner = RcaPipeline(JobRepository(database).dataset_content, lambda: agents, load_routing_config(ROOT / "config/routing/aiops2025.yaml"))
-    server = uvicorn.Server(uvicorn.Config(create_app(database, runner), host="127.0.0.1", port=port, log_level="error"))
+    runner = RcaPipeline(
+        JobRepository(database).dataset_content,
+        lambda: agents,
+        load_routing_config(ROOT / "config/routing/aiops2025.yaml"),
+    )
+    app = create_app(database, runner)
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     for _ in range(200):
@@ -104,7 +117,7 @@ def pipeline_api(tmp_path: Path, agents: Any) -> Iterator[str]:
             break
         time.sleep(0.01)
     try:
-        yield f"http://127.0.0.1:{port}"
+        yield f"http://127.0.0.1:{port}", app
     finally:
         server.should_exit = True
         thread.join(timeout=5)
@@ -122,14 +135,17 @@ def wait_for_terminal(client: BackendClient, job: Job) -> Job:
 def test_streamlit_shows_real_job_results_and_scoped_report(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, aiops_jsonl: bytes, scripted_jcode: Any, agents_for: Any
 ) -> None:
-    with pipeline_api(tmp_path, agents_for(scripted_jcode())) as base_url:
+    with pipeline_api(tmp_path, agents_for(scripted_jcode())) as (base_url, api_app):
         monkeypatch.setenv("CLOUDRCA_BACKEND_URL", base_url)
-        client = BackendClient(DashboardSettings(backend_url=base_url))
+        session_cookie = signed_test_cookie(api_app)
+        client = BackendClient(DashboardSettings(backend_url=base_url), session_cookie)
         dataset = client.upload_dataset("aiops.jsonl", aiops_jsonl, "application/json")
         job = wait_for_terminal(client, client.start_analysis(dataset.dataset_id))
         assert job.status.value == "completed"
 
-        app = AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=30).run()
+        app = AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=30)
+        app.session_state["_roottrace_session_cookie"] = session_cookie
+        app.run()
         app.sidebar.radio[0].set_value("Analyze").run()
         app.session_state["job"] = job
         app.run()
@@ -138,18 +154,25 @@ def test_streamlit_shows_real_job_results_and_scoped_report(
         assert "Incidents from this analysis" in [item.value for item in app.subheader]
         assert len(app.dataframe[0].value) == 3
 
-        reported = next(item for item in client.job_artifacts(job.job_id) if item.payload.get("analysis_outcome") == "rca_reported")
+        reported = next(
+            item for item in client.job_artifacts(job.job_id) if item.payload.get("analysis_outcome") == "rca_reported"
+        )
         app.session_state["selected_incident_id"] = reported.artifact_id
         app.sidebar.radio[0].set_value("Evidence").run()
         assert not app.exception
         assert {"RCA report", "Findings", "Evidence and provenance"} <= {item.value for item in app.subheader}
         assert any("Root cause found" in item.value for item in app.markdown)
-        assert any("Probable root cause (hypothesis)" in item.value and str(reported.payload["summary"])[:40] in item.value for item in app.markdown)
+        assert any(
+            "Probable root cause (hypothesis)" in item.value and str(reported.payload["summary"])[:40] in item.value
+            for item in app.markdown
+        )
         assert "Model confidence: low (0.4)" in [item.value for item in app.caption]
         assert len(app.expander) == 1 + len(reported.payload["event_ids"])  # type: ignore[arg-type]
 
         insufficient = next(
-            item for item in client.job_artifacts(job.job_id) if item.payload.get("analysis_outcome") == "insufficient_evidence"
+            item
+            for item in client.job_artifacts(job.job_id)
+            if item.payload.get("analysis_outcome") == "insufficient_evidence"
         )
         app.session_state["selected_incident_id"] = insufficient.artifact_id
         app.run()

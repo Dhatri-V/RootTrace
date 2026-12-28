@@ -22,16 +22,37 @@ class History:
         self.repository = JobRepository(tmp_path / "history.sqlite3")
         self.client = TestClient(create_app(tmp_path / "history.sqlite3"))
 
-    def add(self, day: int, messages: list[str], *, name: str | None = None, component: str = "orders", outcome: str = "rca_reported") -> str:
-        job = self.repository.create({}).job_id
+    def add(
+        self,
+        day: int,
+        messages: list[str],
+        *,
+        name: str | None = None,
+        component: str = "orders",
+        outcome: str = "rca_reported",
+    ) -> str:
+        job = self.repository.create({}, owner_id="987654321").job_id
         ids = [f"event-{day}-{index}" for index in range(len(messages))]
         for event_id, message in zip(ids, messages, strict=True):
-            self.repository.save_artifact(job, ArtifactKind.EVENT, {"event_id": event_id, "severity": "error", "message": message})
-        self.repository.save_artifact(job, ArtifactKind.EVENT, {"event_id": "other", "severity": "error", "message": "not part of this incident"})
-        return self.repository.save_artifact(job, ArtifactKind.INCIDENT, {
-            "incident_id": name or f"incident-{day}", "timestamp": f"2026-12-{day:02}T10:00:00+00:00", "analysis_outcome": outcome,
-            "affected_layers": ["application"], "affected_components": [{"component_id": component}], "event_ids": ids, "summary": f"day {day}",
-        }).artifact_id
+            self.repository.save_artifact(
+                job, ArtifactKind.EVENT, {"event_id": event_id, "severity": "error", "message": message}
+            )
+        self.repository.save_artifact(
+            job, ArtifactKind.EVENT, {"event_id": "other", "severity": "error", "message": "not part of this incident"}
+        )
+        return self.repository.save_artifact(
+            job,
+            ArtifactKind.INCIDENT,
+            {
+                "incident_id": name or f"incident-{day}",
+                "timestamp": f"2026-12-{day:02}T10:00:00+00:00",
+                "analysis_outcome": outcome,
+                "affected_layers": ["application"],
+                "affected_components": [{"component_id": component}],
+                "event_ids": ids,
+                "summary": f"day {day}",
+            },
+        ).artifact_id
 
     def similar(self, incident: str) -> list[dict[str, Any]]:
         response = self.client.get(f"/api/v1/incidents/{incident}/similar")
@@ -71,17 +92,23 @@ def test_unknown_incident_is_not_found(history: History) -> None:
     assert history.client.get("/api/v1/incidents/missing/similar").status_code == 404
 
 
-def _run(aiops_jsonl: bytes, scripted_jcode: Any, agents_for: Any, search: Any) -> tuple[JobStatus, list[dict[str, Any]]]:
+def _run(
+    aiops_jsonl: bytes, scripted_jcode: Any, agents_for: Any, search: Any
+) -> tuple[JobStatus, list[dict[str, Any]]]:
     transport = scripted_jcode()
     routing = load_routing_config("config/routing/aiops2025.yaml")
-    pipeline = RcaPipeline(lambda _: ("a.jsonl", aiops_jsonl), lambda: agents_for(transport), routing, knowledge_search=search)
+    pipeline = RcaPipeline(
+        lambda _: ("a.jsonl", aiops_jsonl), lambda: agents_for(transport), routing, knowledge_search=search
+    )
     return pipeline({"dataset_id": "d"}).status, transport.prompts["main_rca"]
 
 
 def test_reference_notes_reach_the_main_agent_and_a_failed_search_does_not_stop_it(
     aiops_jsonl: bytes, scripted_jcode: Any, agents_for: Any
 ) -> None:
-    note = RetrievedChunk(KnowledgeChunk("note-1", "guide", "Timeouts", "1", Layer.DATABASE, "Redis", "Check the slow log."), 0.9)
+    note = RetrievedChunk(
+        KnowledgeChunk("note-1", "guide", "Timeouts", "1", Layer.DATABASE, "Redis", "Check the slow log."), 0.9
+    )
     queries: list[str] = []
 
     def search(query: str) -> tuple[RetrievedChunk, ...]:

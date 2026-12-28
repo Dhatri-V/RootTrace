@@ -39,6 +39,14 @@ def test_redeploying_the_same_commit_is_not_a_rollback_target() -> None:
         deploy.rollback_target([version(1, "a"), version(2, "a")])
 
 
+def test_roottrace_expected_target_is_checked_under_the_deploy_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(deploy, "records", lambda: [version(1, "a"), version(2, "b")])
+    monkeypatch.setattr(deploy, "_release", lambda *_args: pytest.fail("changed target reached deploy"))
+    monkeypatch.setenv("ROOTTRACE_EXPECT_ROLLBACK_VERSION", "stale-v0")
+    with pytest.raises(deploy.DeployError, match="changed after RootTrace checked it"):
+        deploy.rollback(dict(deploy.SERVICES))
+
+
 def free_offset() -> int:
     for offset in range(20000, 40000, 100):
         try:

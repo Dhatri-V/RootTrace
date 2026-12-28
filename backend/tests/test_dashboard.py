@@ -12,7 +12,7 @@ from urllib.request import Request
 
 import pytest
 import uvicorn
-from cloudrca_backend.api import AnalysisResult, ArtifactKind, Job, JobStatus, create_app
+from cloudrca_backend.api import AnalysisResult, ArtifactKind, create_app
 from cloudrca_backend.dashboard import (
     BackendClient,
     BackendClientError,
@@ -23,6 +23,7 @@ from cloudrca_backend.dashboard import (
     layer_state,
     severity_tone,
 )
+from conftest import signed_test_cookie
 from streamlit.testing.v1 import AppTest
 
 
@@ -41,16 +42,19 @@ class FakeResponse:
 
 
 @contextmanager
-def running_api(tmp_path: Path) -> Iterator[str]:
+def running_api(tmp_path: Path) -> Iterator[tuple[str, Any]]:
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     port = listener.getsockname()[1]
     listener.close()
 
     def runner(_payload: dict[str, object]) -> AnalysisResult:
-        return AnalysisResult(artifacts=((ArtifactKind.INCIDENT, {"summary": "VM CPU pressure", "layer": "vm_guest_os"}),))
+        return AnalysisResult(
+            artifacts=((ArtifactKind.INCIDENT, {"summary": "VM CPU pressure", "layer": "vm_guest_os"}),)
+        )
 
-    server = uvicorn.Server(uvicorn.Config(create_app(tmp_path / "api.sqlite3", runner=runner), host="127.0.0.1", port=port, log_level="error"))
+    app = create_app(tmp_path / "api.sqlite3", runner=runner)
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     for _ in range(100):
@@ -58,7 +62,7 @@ def running_api(tmp_path: Path) -> Iterator[str]:
             break
         time.sleep(0.01)
     try:
-        yield f"http://127.0.0.1:{port}"
+        yield f"http://127.0.0.1:{port}", app
     finally:
         server.should_exit = True
         thread.join(timeout=5)
@@ -92,7 +96,9 @@ def test_client_hides_transport_and_malformed_response_details(monkeypatch: pyte
 
 
 def test_client_hides_invalid_api_models(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("cloudrca_backend.dashboard.urlopen", lambda *_args, **_kwargs: FakeResponse(b'{"status":"queued"}'))
+    monkeypatch.setattr(
+        "cloudrca_backend.dashboard.urlopen", lambda *_args, **_kwargs: FakeResponse(b'{"status":"queued"}')
+    )
 
     with pytest.raises(BackendClientError, match="unexpected response"):
         BackendClient(DashboardSettings()).start_analysis("dataset-1")
@@ -115,19 +121,19 @@ def test_client_uses_existing_dataset_job_and_incident_endpoints(monkeypatch: py
     monkeypatch.setattr("cloudrca_backend.dashboard.urlopen", fake_open)
     client = BackendClient(DashboardSettings())
 
-    assert client.upload_dataset('events".json', b'{}', "application/json").dataset_id == "dataset-1"
+    assert client.upload_dataset('events".json', b"{}", "application/json").dataset_id == "dataset-1"
     assert client.start_analysis("dataset-1").job_id == "job-1"
     assert client.list_incidents({"severity": "high", "layer": "vm_guest_os"}, offset=20).total == 0
     assert requests[0].get_method() == "POST"
     assert requests[0].full_url == "http://127.0.0.1:8000/api/v1/datasets"
-    assert b'filename="events_.json"' in (requests[0].data or b"")
+    assert isinstance(requests[0].data, bytes) and b'filename="events_.json"' in requests[0].data
     assert requests[1].full_url.endswith("/api/v1/datasets/dataset-1/analysis")
     assert requests[2].full_url.endswith("/api/v1/incidents?severity=high&layer=vm_guest_os&offset=20&limit=20")
 
 
 def test_local_upload_to_analysis_to_incident_list_flow(tmp_path: Path) -> None:
-    with running_api(tmp_path) as base_url:
-        client = BackendClient(DashboardSettings(backend_url=base_url))
+    with running_api(tmp_path) as (base_url, app):
+        client = BackendClient(DashboardSettings(backend_url=base_url), signed_test_cookie(app))
         dataset = client.upload_dataset("events.json", b'{"event":"ok"}', "application/json")
         client.start_analysis(dataset.dataset_id)
         for _ in range(100):
@@ -157,54 +163,52 @@ def test_dashboard_rejects_timestamps_without_timezone() -> None:
         format_utc(datetime(2026, 10, 10, 9, 0))
 
 
-def test_streamlit_shell_starts_with_navigation_and_empty_state() -> None:
+def test_streamlit_shell_requires_authentication() -> None:
     app = AppTest.from_file(Path(__file__).parents[2] / "streamlit_app.py").run()
 
     assert not app.exception
-    assert app.sidebar.radio[0].value == "Overview"
-    assert app.sidebar.radio[0].options == ["Overview", "Analyze", "Incidents", "Evidence"]
-    assert "No analysis is selected" in app.info[0].value
+    assert "Sign in to RootTrace" in app.title[0].value
+    assert "Sign in with your GitHub account" in app.info[0].value
+    assert len(app.get("link_button")) == 1
 
 
-def test_streamlit_analysis_page_has_a_safe_empty_upload_state() -> None:
+def test_streamlit_analysis_page_does_not_render_for_anonymous_users() -> None:
     app = AppTest.from_file(Path(__file__).parents[2] / "streamlit_app.py").run()
-    app.sidebar.radio[0].set_value("Analyze").run()
 
     assert not app.exception
-    assert len(app.file_uploader) == 1
-    assert "Upload a dataset" in app.info[0].value
+    assert not app.file_uploader
+    assert len(app.get("link_button")) == 1
 
 
-def test_streamlit_analysis_page_explains_partial_completion() -> None:
+def test_streamlit_partial_job_state_is_not_exposed_without_authentication() -> None:
     app = AppTest.from_file(Path(__file__).parents[2] / "streamlit_app.py").run()
-    app.sidebar.radio[0].set_value("Analyze").run()
-    app.session_state["job"] = Job(
-        job_id="job-1",
-        status=JobStatus.PARTIAL,
-        created_at=datetime(2026, 10, 10, tzinfo=timezone.utc),
-        updated_at=datetime(2026, 10, 10, tzinfo=timezone.utc),
-        payload={},
-    )
-    app.run()
-
-    assert "completed partially" in app.warning[0].value
+    assert not app.exception
+    assert len(app.get("link_button")) == 1
 
 
 def test_all_incidents_reads_every_page() -> None:
     import importlib.util
     from unittest.mock import patch
 
-    spec = importlib.util.spec_from_file_location("streamlit_app_module", Path(__file__).parents[2] / "streamlit_app.py")
+    spec = importlib.util.spec_from_file_location(
+        "streamlit_app_module", Path(__file__).parents[2] / "streamlit_app.py"
+    )
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
-    with patch("streamlit.set_page_config"), patch.object(BackendClient, "list_incidents", side_effect=BackendClientError("offline")):
+    with (
+        patch("streamlit.set_page_config"),
+        patch.object(BackendClient, "list_incidents", side_effect=BackendClientError("offline")),
+    ):
         spec.loader.exec_module(module)
     from cloudrca_backend.api import Artifact, ArtifactKind, Page
 
-    incidents = [Artifact(artifact_id=f"a-{index}", job_id="job", kind=ArtifactKind.INCIDENT, payload={"n": index}) for index in range(7)]
+    incidents = [
+        Artifact(artifact_id=f"a-{index}", job_id="job", kind=ArtifactKind.INCIDENT, payload={"n": index})
+        for index in range(7)
+    ]
 
     def pages(_self: object, _filters: object, offset: int = 0, limit: int = 20) -> Page:
-        return Page(items=tuple(incidents[offset:offset + limit]), total=len(incidents), offset=offset, limit=limit)
+        return Page(items=incidents[offset : offset + limit], total=len(incidents), offset=offset, limit=limit)
 
     with patch.object(BackendClient, "list_incidents", pages):
         found = module.all_incidents(DashboardSettings(), page_size=3)

@@ -253,6 +253,9 @@ def rollback(ports: dict[str, int]) -> Record:
     with _lock():
         history = records()
         target = rollback_target(history)
+        expected_version = os.environ.get("ROOTTRACE_EXPECT_ROLLBACK_VERSION")
+        if expected_version and expected_version != target["version"]:
+            raise DeployError("The last healthy version changed after RootTrace checked it; no rollback was run.")
         extra = {
             "action": "rollback",
             "restored_version": target["version"],
@@ -263,13 +266,18 @@ def rollback(ports: dict[str, int]) -> Record:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port-offset", type=int, default=0, help="add this to every port, to run beside another shop")
+    parser.add_argument(
+        "--port-offset", type=int, default=int(os.environ.get("ROOTTRACE_SHOP_PORT_OFFSET", "0")),
+        help="add this to every port, to run beside another shop (also ROOTTRACE_SHOP_PORT_OFFSET)",
+    )
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("deploy", help="run a commit").add_argument("ref", nargs="?", default="HEAD")
     commands.add_parser("rollback", help="return to the previous working version")
     commands.add_parser("history", help="print every change record")
     commands.add_parser("stop", help="stop the shop and keep its data")
     args = parser.parse_args()
+    if not 0 <= args.port_offset <= 57000:
+        parser.error("--port-offset must be between 0 and 57000")
     signal.signal(signal.SIGTERM, lambda _signal, _frame: sys.exit(143))  # leave through the lock's cleanup
     ports = {name: port + args.port_offset for name, port in SERVICES.items()}
     try:

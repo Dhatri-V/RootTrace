@@ -3,7 +3,7 @@
 
 const API = "/api/v1";
 const app = document.getElementById("app");
-const state = { incidents: null, artifactsByJob: new Map(), reviewByIncident: new Map(), analysis: null, poller: null, criticalIncident: null, acknowledgedIncidentIds: null, buzzerPlayed: false };
+const state = { incidents: null, artifactsByJob: new Map(), reviewByIncident: new Map(), analysis: null, poller: null, criticalIncident: null, acknowledgedIncidentIds: null, buzzerPlayed: false, identity: null, csrf: null };
 const ACKNOWLEDGED_INCIDENTS_KEY = "cloudrca-acknowledged-incidents";
 
 const LAYERS = [
@@ -258,17 +258,17 @@ async function loadReview(incidentId) {
     return { decisions: {}, targets: {}, error: error instanceof Error ? error.message : String(error) };
   }
 }
-async function saveReview(incidentId, target, decision, reviewerName) {
-  if (!incidentId || !target || !reviewerName?.trim()) throw new Error("A reviewer name is required.");
+async function saveReview(incidentId, target, decision) {
+  if (!incidentId || !target) throw new Error("Review target is required.");
   return api(`/incidents/${encodeURIComponent(incidentId)}/reviews`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ target, reviewer_name: reviewerName.trim(), decision }),
+    body: JSON.stringify({ target, decision }),
   });
 }
-async function clearReview(incidentId, target, reviewerName) {
-  if (!incidentId || !target || !reviewerName?.trim()) throw new Error("A reviewer name is required.");
-  return api(`/incidents/${encodeURIComponent(incidentId)}/reviews?target=${encodeURIComponent(target)}&reviewer_name=${encodeURIComponent(reviewerName.trim())}`, { method: "DELETE" });
+async function clearReview(incidentId, target) {
+  if (!incidentId || !target) throw new Error("Review target is required.");
+  return api(`/incidents/${encodeURIComponent(incidentId)}/reviews?target=${encodeURIComponent(target)}`, { method: "DELETE" });
 }
 function reviewSummaryText(review, altCount) {
   const rootDecision = isReviewDecision(review.root) ? review.root : null;
@@ -295,16 +295,75 @@ function reviewBadgeHtml(decision) {
   return "";
 }
 function reviewButtonsHtml(key, decision, targetLabel) {
+  if (!state.identity || !["engineer", "admin"].includes(state.identity.user?.role)) return '<span class="muted">Engineer access required</span>';
   const decisionButtons = [["accepted", "Accept"], ["rejected", "Reject"]]
     .map(([value, label]) => `<button type="button" class="btn-review" data-review-key="${esc(key)}" data-review-decision="${value}" aria-pressed="${decision === value}" aria-label="${esc(`${label} ${targetLabel}`)}">${label}</button>`)
     .join("");
   const clearButton = `<button type="button" class="btn-review" data-review-key="${esc(key)}" data-review-action="clear" aria-label="${esc(`Clear decision for ${targetLabel}`)}"${decision ? "" : " disabled"}>Clear</button>`;
   return `${decisionButtons}${clearButton}`;
 }
+function rollbackRate(value) {
+  if (!value || value.error_rate == null) return `${esc(value?.reason || "unavailable")} (${esc(value?.total_requests ?? "n/a")} requests)`;
+  return `${esc((value.error_rate * 100).toFixed(1))}% · ${esc(value.failed_requests)} / ${esc(value.total_requests)} failed`;
+}
+function rollbackPanelHtml(result) {
+  const labels = {
+    not_started: ["idle", "Not checked"], unsafe: ["warn", "Unsafe — rollback prevented"],
+    in_progress: ["warn", "Rollback in progress"], rollback_failed: ["bad", "Rollback failed"],
+    recovery_unverified: ["warn", "Rolled back — recovery unverified"], recovered: ["ok", "Recovered"],
+    not_recovered: ["bad", "Not recovered"],
+  };
+  const [kind, label] = labels[result.status] || ["warn", titleCase(result.status || "unknown")];
+  const engineer = ["engineer", "admin"].includes(state.identity?.user?.role);
+  const button = engineer && result.status === "not_started"
+    ? '<button type="button" class="btn primary" data-rollback-start>Run safe rollback checks</button>' : "";
+  const reasons = (result.safety_reasons || []).map((reason) => `<li>${esc(reason)}</li>`).join("");
+  const orderResults = (result.test_orders || []).map((order) => `<li>Order ${esc(order.order_id || "not created")}: ${order.persisted ? "persisted" : `not persisted${order.failure ? ` (${esc(order.failure)})` : ""}`}</li>`).join("");
+  const alert = ["unsafe", "rollback_failed", "recovery_unverified", "not_recovered"].includes(result.status)
+    ? `<div class="alert ${result.status === "unsafe" || result.status === "recovery_unverified" ? "warn" : "bad"}" role="alert"><div><b>Engineer attention required</b>${result.status === "unsafe" ? " Safety checks prevented rollback." : " Recovery did not meet every verification check."}</div></div>` : "";
+  return `<div class="container" id="rollback-panel"><div class="container-head"><div><h2>Automatic rollback</h2><p>Backend safety rules, allowlisted shop rollback, and measured recovery checks.</p></div>${status(kind, label)}</div><div class="container-body stack">${alert}
+    ${result.safety_reasons?.length ? `<div><b>Safety checks</b><ul>${reasons}</ul></div>` : ""}
+    <div class="kv"><div><div class="k">Affected service</div><div class="v">${esc(result.service || "—")}</div></div><div><div class="k">Failed deployment</div><div class="v">${esc(result.deployment_version || "—")}</div></div><div><div class="k">Rollback target</div><div class="v">${esc(result.target_version || "—")}</div></div><div><div class="k">Before error rate</div><div class="v">${rollbackRate(result.before_error_rate)}</div></div><div><div class="k">After error rate</div><div class="v">${rollbackRate(result.after_error_rate)}</div></div></div>
+    ${result.execution ? `<div><b>Command result</b><pre class="json">${esc(JSON.stringify(result.execution, null, 2))}</pre></div>` : ""}
+    ${orderResults ? `<div><b>Persisted test orders</b><ul>${orderResults}</ul></div>` : ""}${button}</div></div>`;
+}
+async function loadRollbackPanel(incidentId, generation) {
+  const panel = document.getElementById("rollback-panel");
+  if (!panel) return;
+  try {
+    const result = await api(`/incidents/${encodeURIComponent(incidentId)}/rollback`);
+    if (state.incidentRenderGeneration !== generation) return;
+    panel.outerHTML = rollbackPanelHtml(result);
+    document.getElementById("rollback-panel")?.addEventListener("click", async (event) => {
+      const button = event.target.closest("[data-rollback-start]");
+      if (!button) return;
+      button.disabled = true;
+      button.textContent = "Rollback in progress…";
+      try {
+        const completed = await api(`/incidents/${encodeURIComponent(incidentId)}/rollback`, { method: "POST" });
+        if (state.incidentRenderGeneration === generation) document.getElementById("rollback-panel").outerHTML = rollbackPanelHtml(completed);
+      } catch (error) {
+        if (state.incidentRenderGeneration === generation) document.getElementById("rollback-panel").outerHTML = rollbackPanelHtml({ status: "rollback_failed", safety_reasons: [error.message] });
+      }
+    }, { once: true });
+  } catch (error) {
+    if (state.incidentRenderGeneration === generation) panel.outerHTML = rollbackPanelHtml({ status: "unsafe", safety_reasons: [`Could not load rollback status: ${error.message}`] });
+  }
+}
 
 async function api(path, options) {
-  const response = await fetch(`${API}${path}`, options);
+  options ||= {};
+  const headers = { ...(options.headers || {}) };
+  if (options.method && options.method !== "GET" && state.csrf) headers["X-CSRF-Token"] = state.csrf;
+  const response = await fetch(`${API}${path}`, { ...options, headers, credentials: "same-origin" });
   if (!response.ok) {
+    if (response.status === 401) {
+      state.identity = null;
+      state.csrf = null;
+      showAuth();
+      app.innerHTML = '<section class="container"><h1>Session expired</h1><p>Sign in with GitHub to continue.</p><button class="btn" type="button" id="signin">Sign in with GitHub</button></section>';
+      document.getElementById("signin")?.addEventListener("click", () => { location.href = "/auth/github"; });
+    }
     let detail = `${response.status} ${response.statusText}`;
     try { detail = (await response.json()).detail || detail; } catch { /* keep the status line */ }
     throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
@@ -727,9 +786,6 @@ async function renderIncident(id) {
   let review = loadedReview.decisions;
   let reviewTargets = loadedReview.targets;
   let reviewLoadError = loadedReview.error;
-  const reviewerStorageKey = "roottrace-reviewer-name";
-  let reviewerName = "";
-  try { reviewerName = sessionStorage.getItem(reviewerStorageKey) || ""; } catch { /* session storage is optional */ }
   const alternatives = report?.alternative_hypotheses || [];
   let similarHtml = "";
   const renderCausePanel = () => {
@@ -745,11 +801,7 @@ async function renderIncident(id) {
       return `${metadata}<details class="review-history"><summary>Decision history (${history.length})</summary><ul>${history.map((item) => `<li><span class="mono">${esc(item.reviewer_name)}</span> · ${esc(item.decision)} · ${esc(when(item.timestamp, false))}</li>`).join("")}</ul></details>`;
     };
     return `<div class="stack">
-        <div class="review-identity">
-          <label for="reviewer-name">Reviewer name</label>
-          <input id="reviewer-name" type="text" maxlength="100" value="${esc(reviewerName)}" autocomplete="name" aria-describedby="review-save-error">
-          <div id="review-save-error" class="alert warn" role="alert"${reviewLoadError ? "" : ' hidden'}>${esc(reviewLoadError || "")}</div>
-        </div>
+        <div class="review-identity">Authenticated reviewer: ${esc(state.identity?.user?.name || state.identity?.user?.login || "Unknown")}<div id="review-save-error" class="alert warn" role="alert"${reviewLoadError ? "" : ' hidden'}>${esc(reviewLoadError || "")}</div></div>
         <div class="review-summary" id="review-summary" aria-live="polite">${esc(reviewSummaryText(review, alternatives.length))}</div>
         <div class="root" data-hypothesis="root">
           <div class="hypothesis-head"><div class="k">Probable root cause (hypothesis)</div><span data-review-badge>${reviewBadgeHtml(rootDecision)}</span></div>
@@ -869,9 +921,11 @@ async function renderIncident(id) {
   ].map((fact) => `<span>${fact}</span>`).join("");
   app.innerHTML = pageHead([["RootTrace", "#/"], ["Incidents", "#/incidents"], [title]], title, `<span class="facts">${facts}</span>`, `${download}${example ? "" : replay}`) +
     (example ? `<div class="alert info">${ICON.info}<div><b>Saved example, not a live analysis</b>A real RootTrace result for the made-up sample incident, saved on ${esc(when(example.analyzed_at))} UTC. No AI is running now.</div></div>` : "") +
+    (example ? "" : '<div id="rollback-panel"></div>') +
     `<div class="workspace"><div class="trace">${failureMap()}
       <section class="data"><div class="tabs" role="tablist">${tabs.map(([key, label], i) => `<button role="tab" data-tab="${key}" aria-selected="${i === 0}">${esc(label)}</button>`).join("")}</div><div class="tab-panel" id="data-panel">${panels[tabs[0][0]]()}</div></section></div>
       <aside class="cause" id="panel" aria-label="Root cause and fixes">${panels.cause()}</aside></div>`;
+  if (!example) loadRollbackPanel(incident.artifact_id, incidentRenderGeneration);
   const dataPanel = document.getElementById("data-panel");
   if (!example && report) {
     api(`/incidents/${encodeURIComponent(incident.artifact_id)}/similar`).then(async (matches) => {
@@ -903,23 +957,13 @@ async function renderIncident(id) {
     if (!button || !report || button.disabled) return;
     const { reviewKey, reviewDecision, reviewAction } = button.dataset;
     if (!(reviewKey === "root" || /^alt-\d+$/.test(reviewKey))) return;
-    const nameInput = panel.querySelector("#reviewer-name");
-    const reviewer = nameInput?.value || "";
-    if (!reviewer.trim()) {
-      const error = panel.querySelector("#review-save-error");
-      if (error) { error.textContent = "A reviewer name is required."; error.hidden = false; }
-      nameInput?.focus();
-      return;
-    }
-    reviewerName = reviewer.trim();
-    try { sessionStorage.setItem(reviewerStorageKey, reviewerName); } catch { /* optional */ }
     panel.querySelectorAll("button[data-review-key]").forEach((item) => { item.disabled = true; });
     const error = panel.querySelector("#review-save-error");
     if (error) { error.hidden = true; error.textContent = ""; }
     try {
       const saved = reviewAction === "clear"
-        ? await clearReview(reviewId, reviewKey, reviewer)
-        : await saveReview(reviewId, reviewKey, reviewDecision, reviewer);
+        ? await clearReview(reviewId, reviewKey)
+        : await saveReview(reviewId, reviewKey, reviewDecision);
       if (state.reviewRequestGeneration !== reviewRequestGeneration) return;
       if (saved.decision === "cleared") delete review[reviewKey];
       else if (isReviewDecision(saved.decision)) review[reviewKey] = saved.decision;
@@ -943,23 +987,13 @@ async function renderIncident(id) {
     const decision = button.dataset.fixDecision;
     const clear = button.dataset.fixAction === "clear";
     if (!key || (!clear && !["approved", "rejected"].includes(decision))) return;
-    const nameInput = panel.querySelector("#reviewer-name");
-    const reviewer = nameInput?.value || "";
-    if (!reviewer.trim()) {
-      const error = panel.querySelector("#review-save-error");
-      if (error) { error.textContent = "A reviewer name is required."; error.hidden = false; }
-      nameInput?.focus();
-      return;
-    }
-    reviewerName = reviewer.trim();
-    try { sessionStorage.setItem(reviewerStorageKey, reviewerName); } catch { /* optional */ }
     panel.querySelectorAll("[data-fix-decision], [data-fix-action=\"clear\"]").forEach((item) => { item.disabled = true; });
     const error = panel.querySelector("#review-save-error");
     if (error) { error.hidden = true; error.textContent = ""; }
     try {
       const saved = clear
-        ? await clearReview(reviewId, key, reviewer)
-        : await saveReview(reviewId, key, decision === "approved" ? "approved" : "rejected", reviewer);
+        ? await clearReview(reviewId, key)
+        : await saveReview(reviewId, key, decision === "approved" ? "approved" : "rejected");
       if (state.reviewRequestGeneration !== reviewRequestGeneration) return;
       if (saved.decision === "cleared") delete decisions[key];
       else decisions[key] = saved.decision === "accepted" ? "approved" : saved.decision;
@@ -1152,6 +1186,61 @@ async function checkBackend() {
     badge.lastChild.textContent = "API unreachable";
   }
 }
+function showAuth() {
+  const status = document.getElementById("auth-status");
+  const action = document.getElementById("auth-action");
+  const team = document.getElementById("team-action");
+  const signedIn = Boolean(state.identity);
+  document.querySelectorAll(".mainnav a").forEach((link) => {
+    link.hidden = !signedIn || (link.dataset.nav === "analyze" && !["engineer", "admin"].includes(state.identity?.user?.role));
+  });
+  if (state.identity) {
+    status.textContent = `${state.identity.user.name || state.identity.user.login} · ${state.identity.user.role}`;
+    action.textContent = "Sign out";
+    action.onclick = async () => {
+      try {
+        const response = await fetch("/auth/logout", { method: "POST", headers: { "X-CSRF-Token": state.csrf }, credentials: "same-origin" });
+        if (!response.ok) throw new Error("Sign-out failed");
+        state.identity = null;
+        state.csrf = null;
+        location.reload();
+      } catch { status.textContent = "Sign-out failed"; }
+    };
+    team.hidden = state.identity.user?.role !== "admin";
+    team.onclick = async () => {
+      try {
+        const members = await api("/team/members");
+        const roster = members.map((member) => `${member.login} (${member.github_id}): ${member.role}`).join("\n");
+        window.alert(roster || "No team members are registered.");
+        const githubId = window.prompt("GitHub numeric account ID to update:");
+        if (!githubId) return;
+        const role = window.prompt("New role: viewer, engineer, or admin:");
+        if (!role) return;
+        await api(`/team/members/${encodeURIComponent(githubId)}/role`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ role }) });
+      } catch (error) { window.alert(error instanceof Error ? error.message : "Could not update team role."); }
+    };
+  } else {
+    status.textContent = "Signed out";
+    action.textContent = "Sign in with GitHub";
+    action.onclick = () => { location.href = "/auth/github"; };
+    team.hidden = true;
+  }
+}
+async function startConsole() {
+  try {
+    const response = await fetch("/auth/me", { credentials: "same-origin" });
+    if (!response.ok) throw new Error("signed out");
+    state.identity = await response.json();
+    state.csrf = state.identity.csrf_token;
+  } catch {
+    state.identity = null;
+    state.csrf = null;
+  }
+  showAuth();
+  if (state.identity) route();
+  else app.innerHTML = '<section class="container"><h1>Sign in to RootTrace</h1><p>Use your GitHub account to view your incidents and reports.</p><button class="btn" type="button" id="signin">Sign in with GitHub</button></section>';
+  document.getElementById("signin")?.addEventListener("click", () => { location.href = "/auth/github"; });
+}
 // ---------- theme ----------
 const SUN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';
 const MOON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>';
@@ -1174,4 +1263,4 @@ drawToggle();
 
 window.addEventListener("hashchange", route);
 checkBackend();
-route();
+startConsole();

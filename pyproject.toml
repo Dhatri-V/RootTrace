@@ -11,6 +11,7 @@ dependencies = [
   "charset-normalizer>=3.4,<4",
   "pydantic>=2.12,<3",
   "fastapi>=0.115,<1",
+  "itsdangerous>=2.2,<3",
   "networkx>=3.4,<4",
   "polars>=1.30,<2",
   "python-multipart>=0.0.20,<1",
@@ -56,6 +57,7 @@ cloudrca_backend = ["web/*"]
 addopts = "-q"
 pythonpath = ["."]
 testpaths = ["tests", "backend/tests"]
+markers = ["no_auto_auth: run authentication behavior without the legacy authenticated API test session"]
 
 [tool.ruff]
 target-version = "py312"

@@ -45,17 +45,18 @@ def test_save_retrieve_history_and_restart_persistence(tmp_path: Path) -> None:
 
     accepted = client.post(
         f"/api/v1/incidents/{incident_id}/reviews",
-        json={"target": "root", "reviewer_name": "Reviewer A", "decision": "accepted"},
+        json={"target": "root", "decision": "accepted"},
     )
     assert accepted.status_code == 201
     accepted_body = accepted.json()
-    assert accepted_body["reviewer_name"] == "Reviewer A"
+    assert accepted_body["reviewer_name"] == "Test Admin"
+    assert accepted_body["reviewer_id"] == "987654321"
     assert accepted_body["decision"] == "accepted"
     datetime.fromisoformat(accepted_body["timestamp"])
 
     rejected = client.post(
         f"/api/v1/incidents/{incident_id}/reviews",
-        json={"target": "root", "reviewer_name": "Reviewer B", "decision": "rejected"},
+        json={"target": "root", "decision": "rejected"},
     )
     assert rejected.status_code == 201
 
@@ -63,7 +64,7 @@ def test_save_retrieve_history_and_restart_persistence(tmp_path: Path) -> None:
     independent = restored.get(f"/api/v1/incidents/{incident_id}/reviews")
     assert independent.status_code == 200
     target = independent.json()["targets"]["root"]
-    assert target["latest"]["reviewer_name"] == "Reviewer B"
+    assert target["latest"]["reviewer_name"] == "Test Admin"
     assert target["latest"]["decision"] == "rejected"
     assert [item["decision"] for item in target["history"]] == ["rejected", "accepted"]
 
@@ -74,11 +75,11 @@ def test_reviews_are_isolated_by_incident_and_target(tmp_path: Path) -> None:
     second = create_incident(client, "incident-two")
     client.post(
         f"/api/v1/incidents/{first}/reviews",
-        json={"target": "root", "reviewer_name": "A", "decision": "accepted"},
+        json={"target": "root", "decision": "accepted"},
     )
     client.post(
         f"/api/v1/incidents/{first}/reviews",
-        json={"target": "alt-0", "reviewer_name": "A", "decision": "rejected"},
+        json={"target": "alt-0", "decision": "rejected"},
     )
 
     first_reviews = client.get(f"/api/v1/incidents/{first}/reviews").json()["targets"]
@@ -90,45 +91,63 @@ def test_reviews_are_isolated_by_incident_and_target(tmp_path: Path) -> None:
 def test_invalid_reviews_and_unknown_incidents(tmp_path: Path) -> None:
     client = TestClient(create_app(tmp_path / "reviews.sqlite3"))
     incident_id = create_incident(client)
-    assert client.post(
-        f"/api/v1/incidents/{incident_id}/reviews",
-        json={"target": "root", "reviewer_name": " ", "decision": "accepted"},
-    ).status_code == 422
-    assert client.post(
-        f"/api/v1/incidents/{incident_id}/reviews",
-        json={"target": "root", "reviewer_name": "A", "decision": "maybe"},
-    ).status_code == 422
-    assert client.post(
-        "/api/v1/incidents/unknown/reviews",
-        json={"target": "root", "reviewer_name": "A", "decision": "accepted"},
-    ).status_code == 404
+    assert (
+        client.post(
+            f"/api/v1/incidents/{incident_id}/reviews",
+            json={"target": "root", "decision": "accepted", "reviewer_name": "forged"},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            f"/api/v1/incidents/{incident_id}/reviews",
+            json={"target": "root", "decision": "maybe"},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/v1/incidents/unknown/reviews",
+            json={"target": "root", "decision": "accepted"},
+        ).status_code
+        == 404
+    )
     assert client.get("/api/v1/incidents/unknown/reviews").status_code == 404
 
 
 def test_clear_is_append_only_and_invalid_targets_are_rejected(tmp_path: Path) -> None:
     client = TestClient(create_app(tmp_path / "reviews.sqlite3"))
     incident_id = create_incident(client)
-    assert client.post(
-        f"/api/v1/incidents/{incident_id}/reviews",
-        json={"target": "root", "reviewer_name": "A", "decision": "accepted"},
-    ).status_code == 201
+    assert (
+        client.post(
+            f"/api/v1/incidents/{incident_id}/reviews",
+            json={"target": "root", "decision": "accepted"},
+        ).status_code
+        == 201
+    )
     cleared = client.request(
         "DELETE",
         f"/api/v1/incidents/{incident_id}/reviews",
-        params={"target": "root", "reviewer_name": "A"},
+        params={"target": "root"},
     )
     assert cleared.status_code == 201
     target = client.get(f"/api/v1/incidents/{incident_id}/reviews").json()["targets"]["root"]
     assert target["latest"] is None
     assert [item["decision"] for item in target["history"]] == ["cleared", "accepted"]
-    assert client.post(
-        f"/api/v1/incidents/{incident_id}/reviews",
-        json={"target": "not-a-review-target", "reviewer_name": "A", "decision": "accepted"},
-    ).status_code == 422
-    assert client.post(
-        f"/api/v1/incidents/{incident_id}/reviews",
-        json={"target": "root", "reviewer_name": "A"},
-    ).status_code == 422
+    assert (
+        client.post(
+            f"/api/v1/incidents/{incident_id}/reviews",
+            json={"target": "not-a-review-target", "decision": "accepted"},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            f"/api/v1/incidents/{incident_id}/reviews",
+            json={"target": "root"},
+        ).status_code
+        == 422
+    )
 
 
 def test_concurrent_submissions_are_preserved(tmp_path: Path) -> None:
@@ -142,7 +161,6 @@ def test_concurrent_submissions_are_preserved(tmp_path: Path) -> None:
                 f"/api/v1/incidents/{incident_id}/reviews",
                 json={
                     "target": "root",
-                    "reviewer_name": f"Reviewer {index}",
                     "decision": "accepted" if index % 2 == 0 else "rejected",
                 },
             )
@@ -150,7 +168,11 @@ def test_concurrent_submissions_are_preserved(tmp_path: Path) -> None:
 
     with ThreadPoolExecutor(max_workers=4) as executor:
         assert set(executor.map(submit, range(8))) == {201}
-    history = TestClient(create_app(database)).get(f"/api/v1/incidents/{incident_id}/reviews").json()["targets"]["root"]["history"]
+    history = (
+        TestClient(create_app(database))
+        .get(f"/api/v1/incidents/{incident_id}/reviews")
+        .json()["targets"]["root"]["history"]
+    )
     assert len(history) == 8
 
 
@@ -176,9 +198,15 @@ def test_equal_timestamp_latest_uses_id_desc(tmp_path: Path) -> None:
     repository = JobRepository(database)
     job = repository.create({})
     incident = repository.save_artifact(job.job_id, ArtifactKind.INCIDENT, {"incident_id": "incident-equal"})
-    repository.save_artifact(job.job_id, ArtifactKind.REPORT, {"incident_id": "incident-equal", "alternative_hypotheses": [], "remediations": []})
-    repository.save_review(incident.artifact_id, "root", "A", "accepted")
-    repository.save_review(incident.artifact_id, "root", "B", "rejected")
+    repository.save_artifact(
+        job.job_id,
+        ArtifactKind.REPORT,
+        {"incident_id": "incident-equal", "alternative_hypotheses": [], "remediations": []},
+    )
+    from cloudrca_backend.auth import Principal, Role
+
+    repository.save_review(incident.artifact_id, "root", Principal("1", "alice", "Alice", Role.ENGINEER), "accepted")
+    repository.save_review(incident.artifact_id, "root", Principal("2", "bob", "Bob", Role.ENGINEER), "rejected")
     with repository.engine.begin() as connection:
         rows = connection.execute(
             incident_reviews_table.select().where(incident_reviews_table.c.incident_id == incident.artifact_id)
@@ -222,31 +250,52 @@ def test_review_target_boundaries(tmp_path: Path) -> None:
         hash_b ^= unit + index
         hash_b = (hash_b * 0x85EBCA6B) & 0xFFFFFFFF
     fix_target = f"fix-{hash_a:08x}-{hash_b:08x}-0"
-    assert client.post(
-        f"/api/v1/incidents/{incident_id}/reviews",
-        json={"target": "alt-0", "reviewer_name": "A", "decision": "accepted"},
-    ).status_code == 201
-    assert client.post(
-        f"/api/v1/incidents/{incident_id}/reviews",
-        json={"target": fix_target, "reviewer_name": "A", "decision": "accepted"},
-    ).status_code == 201
-    assert client.post(
-        f"/api/v1/incidents/{incident_id}/reviews",
-        json={"target": f"alt-{('1' * 497)}", "reviewer_name": "A", "decision": "accepted"},
-    ).status_code == 422
-    assert client.post(
-        f"/api/v1/incidents/{incident_id}/reviews",
-        json={"target": "fix-00000000-00000000-0", "reviewer_name": "A", "decision": "accepted"},
-    ).status_code == 422
-    assert client.post(
-        f"/api/v1/incidents/{incident_id}/reviews",
-        json={"target": "alt-999", "reviewer_name": "A", "decision": "accepted"},
-    ).status_code == 422
-    assert client.post(
-        f"/api/v1/incidents/{incident_id}/reviews",
-        json={"target": "alt-01", "reviewer_name": "A", "decision": "accepted"},
-    ).status_code == 422
-    assert client.post(
-        f"/api/v1/incidents/{incident_id}/reviews",
-        json={"target": "root\n", "reviewer_name": "A", "decision": "accepted"},
-    ).status_code == 422
+    assert (
+        client.post(
+            f"/api/v1/incidents/{incident_id}/reviews",
+            json={"target": "alt-0", "decision": "accepted"},
+        ).status_code
+        == 201
+    )
+    assert (
+        client.post(
+            f"/api/v1/incidents/{incident_id}/reviews",
+            json={"target": fix_target, "decision": "accepted"},
+        ).status_code
+        == 201
+    )
+    assert (
+        client.post(
+            f"/api/v1/incidents/{incident_id}/reviews",
+            json={"target": f"alt-{('1' * 497)}", "decision": "accepted"},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            f"/api/v1/incidents/{incident_id}/reviews",
+            json={"target": "fix-00000000-00000000-0", "decision": "accepted"},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            f"/api/v1/incidents/{incident_id}/reviews",
+            json={"target": "alt-999", "decision": "accepted"},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            f"/api/v1/incidents/{incident_id}/reviews",
+            json={"target": "alt-01", "decision": "accepted"},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            f"/api/v1/incidents/{incident_id}/reviews",
+            json={"target": "root\n", "decision": "accepted"},
+        ).status_code
+        == 422
+    )

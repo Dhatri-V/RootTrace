@@ -49,14 +49,42 @@ class BackendClientError(RuntimeError):
 class BackendClient:
     """Small client boundary used by Streamlit pages."""
 
-    def __init__(self, settings: DashboardSettings) -> None:
+    def __init__(self, settings: DashboardSettings, session_cookie: str | None = None) -> None:
         self._settings = settings
+        self._session_cookie = session_cookie
+        self._csrf_token: str | None = None
+        self.user: dict[str, object] | None = None
+        if session_cookie:
+            try:
+                identity = self._request_json(Request(self._url("/auth/me"), headers=self._headers()))
+                csrf = identity.get("csrf_token")
+                user = identity.get("user")
+                self._csrf_token = csrf if isinstance(csrf, str) else None
+                self.user = user if isinstance(user, dict) else None
+            except BackendClientError:
+                self._csrf_token = None
+
+    @property
+    def authenticated(self) -> bool:
+        return bool(self._session_cookie and self._csrf_token and self.user)
+
+    @property
+    def can_analyze(self) -> bool:
+        return bool(self.user and self.user.get("role") in {"engineer", "admin"})
+
+    def _headers(self, extra: Mapping[str, str] | None = None, *, unsafe: bool = False) -> dict[str, str]:
+        headers = {"Accept": "application/json", **(dict(extra) if extra else {})}
+        if self._session_cookie:
+            headers["Cookie"] = f"roottrace_session={self._session_cookie}"
+        if unsafe and self._csrf_token:
+            headers["X-CSRF-Token"] = self._csrf_token
+        return headers
 
     def health(self) -> dict[str, object]:
         return self.get_json("/healthz")
 
     def get_json(self, path: str) -> dict[str, object]:
-        return self._request_json(Request(self._url(path), headers={"Accept": "application/json"}))
+        return self._request_json(Request(self._url(path), headers=self._headers()))
 
     def upload_dataset(self, filename: str, content: bytes, content_type: str) -> Dataset:
         boundary = f"cloudrca-{uuid4().hex}"
@@ -73,46 +101,46 @@ class BackendClient:
         request = Request(
             self._url("/api/v1/datasets"),
             data=body,
-            headers={"Accept": "application/json", "Content-Type": f"multipart/form-data; boundary={boundary}"},
+            headers=self._headers({"Content-Type": f"multipart/form-data; boundary={boundary}"}, unsafe=True),
             method="POST",
         )
         return self._model(Dataset, request)
 
     def start_analysis(self, dataset_id: str) -> Job:
-        return self._model(Job, Request(self._url(f"/api/v1/datasets/{dataset_id}/analysis"), data=b"", method="POST"))
+        return self._model(Job, Request(self._url(f"/api/v1/datasets/{dataset_id}/analysis"), data=b"", headers=self._headers(unsafe=True), method="POST"))
 
     def get_job(self, job_id: str) -> Job:
-        return self._model(Job, Request(self._url(f"/api/v1/analysis-jobs/{job_id}")))
+        return self._model(Job, Request(self._url(f"/api/v1/analysis-jobs/{job_id}"), headers=self._headers()))
 
     def cancel_job(self, job_id: str) -> Job:
-        return self._model(Job, Request(self._url(f"/api/v1/analysis-jobs/{job_id}/cancel"), data=b"", method="POST"))
+        return self._model(Job, Request(self._url(f"/api/v1/analysis-jobs/{job_id}/cancel"), data=b"", headers=self._headers(unsafe=True), method="POST"))
 
     def retry_job(self, job_id: str) -> Job:
-        return self._model(Job, Request(self._url(f"/api/v1/analysis-jobs/{job_id}/retry"), data=b"", method="POST"))
+        return self._model(Job, Request(self._url(f"/api/v1/analysis-jobs/{job_id}/retry"), data=b"", headers=self._headers(unsafe=True), method="POST"))
 
     def list_incidents(self, filters: Mapping[str, str], offset: int = 0, limit: int = 20) -> Page:
         query = {key: value for key, value in filters.items() if value}
         query.update({"offset": str(offset), "limit": str(limit)})
-        return self._model(Page, Request(self._url(f"/api/v1/incidents?{urlencode(query)}")))
+        return self._model(Page, Request(self._url(f"/api/v1/incidents?{urlencode(query)}"), headers=self._headers()))
 
     def incident(self, incident_id: str) -> Artifact:
-        return self._model(Artifact, Request(self._url(f"/api/v1/incidents/{incident_id}")))
+        return self._model(Artifact, Request(self._url(f"/api/v1/incidents/{incident_id}"), headers=self._headers()))
 
     def list_findings(self) -> Page:
-        return self._model(Page, Request(self._url("/api/v1/findings")))
+        return self._model(Page, Request(self._url("/api/v1/findings"), headers=self._headers()))
 
     def list_evidence(self) -> Page:
-        return self._model(Page, Request(self._url("/api/v1/evidence")))
+        return self._model(Page, Request(self._url("/api/v1/evidence"), headers=self._headers()))
 
     def job_artifacts(self, job_id: str) -> list[Artifact]:
-        request = Request(self._url(f"/api/v1/analysis-jobs/{job_id}/artifacts"), headers={"Accept": "application/json"})
+        request = Request(self._url(f"/api/v1/analysis-jobs/{job_id}/artifacts"), headers=self._headers())
         try:
             return TypeAdapter(list[Artifact]).validate_python(self._request_payload(request))
         except ValidationError as error:
             raise BackendClientError("The CloudRCA backend returned an unexpected response.") from error
 
     def report(self, report_id: str) -> Artifact:
-        return self._model(Artifact, Request(self._url(f"/api/v1/reports/{report_id}")))
+        return self._model(Artifact, Request(self._url(f"/api/v1/reports/{report_id}"), headers=self._headers()))
 
     def _model(self, model: type[ModelT], request: Request) -> ModelT:
         try:
@@ -125,6 +153,12 @@ class BackendClient:
             raise ValueError("API paths must start with '/'")
         return f"{self._settings.backend_url}{path}"
 
+    def _request_json(self, request: Request) -> dict[str, object]:
+        payload = self._request_payload(request)
+        if not isinstance(payload, dict):
+            raise BackendClientError("The CloudRCA backend returned an unexpected response.")
+        return payload
+
     def _request_payload(self, request: Request) -> object:
         try:
             with urlopen(request, timeout=self._settings.timeout_seconds) as response:  # noqa: S310 - configured local API URL
@@ -132,13 +166,6 @@ class BackendClient:
         except (HTTPError, URLError, TimeoutError, UnicodeDecodeError, json.JSONDecodeError) as error:
             raise BackendClientError("The CloudRCA backend is unavailable or returned an invalid response.") from error
         return payload
-
-    def _request_json(self, request: Request) -> dict[str, object]:
-        payload = self._request_payload(request)
-        if not isinstance(payload, dict):
-            raise BackendClientError("The CloudRCA backend returned an unexpected response.")
-        return payload
-
 
 def format_utc(timestamp: datetime) -> str:
     """Return a consistently labelled UTC timestamp for dashboard evidence."""
