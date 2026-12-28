@@ -12,6 +12,8 @@ Set `CLOUDRCA_API_DATABASE` to choose the database path. The service listens on 
 - `GET /api/v1/analysis-jobs/{job_id}` reads its durable state.
 - `POST /api/v1/analysis-jobs/{job_id}/artifacts?kind=report` stores a JSON event, finding, incident, graph, report, or run record.
 - `POST /api/v1/analysis-jobs/{job_id}/uploads?filename=logs.txt` stores raw request-body bytes and returns an upload id; `GET .../uploads/{upload_id}` downloads them.
+- `POST /api/v1/incidents/{incident_id}/fixes/{fix_index}/approval` records an explicit approval decision (`{"approved": true|false}`); fix indexes are zero-based.
+- `POST /api/v1/incidents/{incident_id}/fixes/{fix_index}/execute` runs only an approved exact-match demo action (`restart demo container` or `raise pool size in demo config`). It records the simulated action and before/after metric values as a `fix_execution` artifact; recovery is based on the re-read demo metric. Arbitrary remediation text is never run.
 
 `cloudrca-api` runs the production RCA pipeline (`cloudrca_backend.pipeline`) for every analysis job: dataset loading → normalization → routing → incident grouping → A1/A2/A3 specialists per incident → cross-layer correlation → main RCA → report validation and rendering. Its run summary, events, incidents, findings, correlation graphs, and reports are stored as job artifacts in one transaction and served by the existing incident, finding, evidence, graph, report, and job-artifact endpoints.
 

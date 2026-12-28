@@ -21,4 +21,7 @@ def test_api_serves_the_browser_console(tmp_path: Path) -> None:
     assert 'api(`/datasets/${encodeURIComponent(datasetId)}/analysis`, { method: "POST" })' in script
     assert 'filename: "Replay of " + title' in script
     assert 'location.hash = "#/analyze";' in script and "poll();" in script
+    assert 'data-fix-execute="${index}"' in script and 'data-fix-approval="${index}"' in script
+    assert 'api(`${path}/approval`' in script and 'api(`${path}/execute`' in script
+    assert "Recovered" in script and "Not recovered" in script
     assert client.get("/healthz").json() == {"status": "ok"}

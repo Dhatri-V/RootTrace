@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import shutil
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -64,6 +65,8 @@ class ArtifactKind(str, enum.Enum):
     GRAPH = "graph"
     REPORT = "report"
     UPLOAD = "upload"
+    FIX_APPROVAL = "fix_approval"
+    FIX_EXECUTION = "fix_execution"
 
 
 TERMINAL = {JobStatus.COMPLETED, JobStatus.PARTIAL, JobStatus.FAILED, JobStatus.CANCELLED}
@@ -89,6 +92,37 @@ class Artifact(BaseModel):
     job_id: str
     kind: ArtifactKind
     payload: dict[str, object]
+
+
+class FixApproval(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    approved: bool
+
+
+DEMO_ACTIONS = {
+    "restart demo container": ("restart_demo_container", "container_health", 1, 1),
+    "raise pool size in demo config": ("raise_demo_pool_size", "database_pool_size", 10, 10),
+}
+
+
+class DemoSandbox:
+    """A deterministic local-only sandbox with mutable demo metrics."""
+
+    def __init__(self) -> None:
+        self._metrics = {"container_health": 0, "database_pool_size": 5}
+        self._lock = threading.Lock()
+
+    def read_metric(self, metric: str) -> int:
+        with self._lock:
+            return self._metrics[metric]
+
+    def execute(self, action_id: str, metric: str, target: int) -> None:
+        if action_id == "restart_demo_container":
+            with self._lock:
+                self._metrics[metric] = target
+        elif action_id == "raise_demo_pool_size":
+            with self._lock:
+                self._metrics[metric] = target
 
 
 class Upload(BaseModel):
@@ -446,6 +480,39 @@ def create_app(
     """With ``queue`` set, jobs go to the queue for the worker service instead of running inside the API."""
     repository = JobRepository(database, blobs)
     app = FastAPI(title="CloudRCA API", version="1.0.0")
+    sandbox = DemoSandbox()
+
+    def resolve_fix(incident_id: str, fix_index: int) -> tuple[Artifact, dict[str, object], dict[str, object]]:
+        incident = repository.artifact(ArtifactKind.INCIDENT, incident_id)
+        if incident is None:
+            raise HTTPException(status_code=404, detail="incident not found")
+        artifacts = repository.artifacts(incident.job_id)
+        semantic_id = incident.payload.get("incident_id")
+        report = next(
+            (
+                artifact for artifact in artifacts
+                if artifact.kind is ArtifactKind.REPORT and artifact.payload.get("incident_id") == semantic_id
+            ),
+            None,
+        )
+        if report is None:
+            raise HTTPException(status_code=404, detail="incident report not found")
+        remediations = report.payload.get("remediations")
+        if not isinstance(remediations, list) or fix_index < 0 or fix_index >= len(remediations):
+            raise HTTPException(status_code=404, detail="fix not found")
+        fix = remediations[fix_index]
+        if not isinstance(fix, dict):
+            raise HTTPException(status_code=404, detail="fix not found")
+        return incident, report.payload, fix
+
+    def latest_fix_approval(incident: Artifact, fix_index: int) -> Artifact | None:
+        approvals = [
+            artifact for artifact in repository.artifacts(incident.job_id)
+            if artifact.kind is ArtifactKind.FIX_APPROVAL
+            and artifact.payload.get("incident_id") == incident.payload.get("incident_id")
+            and artifact.payload.get("fix_index") == fix_index
+        ]
+        return max(approvals, key=lambda item: str(item.payload.get("updated_at", "")), default=None)
 
     def dispatch(job_id: str, tasks: BackgroundTasks) -> None:
         if queue is None:
@@ -577,6 +644,53 @@ def create_app(
         if incident is None:
             raise HTTPException(status_code=404, detail="incident not found")
         return incident
+
+    @app.post("/api/v1/incidents/{incident_id}/fixes/{fix_index}/approval", status_code=201, response_model=Artifact)
+    def set_fix_approval(incident_id: str, fix_index: int, request: FixApproval) -> Artifact:
+        incident, _report, _fix = resolve_fix(incident_id, fix_index)
+        return repository.save_artifact(
+            incident.job_id,
+            ArtifactKind.FIX_APPROVAL,
+            {
+                "incident_id": incident.payload.get("incident_id"),
+                "fix_index": fix_index,
+                "approved": request.approved,
+                "updated_at": datetime.now(UTC).isoformat(),
+            },
+        )
+
+    @app.post("/api/v1/incidents/{incident_id}/fixes/{fix_index}/execute", status_code=201, response_model=Artifact)
+    def execute_fix(incident_id: str, fix_index: int) -> Artifact:
+        incident, _report, fix = resolve_fix(incident_id, fix_index)
+        approval = latest_fix_approval(incident, fix_index)
+        if approval is None or approval.payload.get("approved") is not True:
+            raise HTTPException(status_code=409, detail="fix must be approved before execution")
+        action = fix.get("action")
+        allowlisted = DEMO_ACTIONS.get(action.strip().casefold()) if isinstance(action, str) else None
+        if allowlisted is None:
+            raise HTTPException(status_code=422, detail="fix action is not allowlisted")
+        action_id, metric, target, threshold = allowlisted
+        before = sandbox.read_metric(metric)
+        sandbox.execute(action_id, metric, target)
+        after = sandbox.read_metric(metric)
+        recovered = after >= threshold
+        return repository.save_artifact(
+            incident.job_id,
+            ArtifactKind.FIX_EXECUTION,
+            {
+                "incident_id": incident.payload.get("incident_id"),
+                "fix_index": fix_index,
+                "action_id": action_id,
+                "action": action,
+                "simulated": True,
+                "metric": metric,
+                "metric_before": before,
+                "metric_after": after,
+                "recovery_status": "recovered" if recovered else "not_recovered",
+                "recovered": recovered,
+                "executed_at": datetime.now(UTC).isoformat(),
+            },
+        )
 
     @app.get("/api/v1/findings", response_model=Page)
     def list_findings(offset: int = 0, limit: int = 50) -> Page:

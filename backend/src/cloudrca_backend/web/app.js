@@ -20,6 +20,7 @@ const OUTCOME = {
   rca_failed: ["bad", "Analysis failed"],
   not_analyzed: ["idle", "Not analyzed"],
 };
+const DEMO_FIX_ACTIONS = new Set(["restart demo container", "raise pool size in demo config"]);
 const ICON = {
   ok: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="8" r="7"/><path d="m5 8.2 2 2 4-4.2"/></svg>',
   bad: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="8" r="7"/><path d="m5.5 5.5 5 5m0-5-5 5"/></svg>',
@@ -85,10 +86,39 @@ function scoped(incident, artifacts) {
     report: own("report")[0] || null,
     graph: own("graph")[0] || null,
     findings: own("finding"),
+    approvals: artifacts.filter((a) => a.kind === "fix_approval" && a.payload.incident_id === id),
+    executions: artifacts.filter((a) => a.kind === "fix_execution" && a.payload.incident_id === id),
     events: artifacts.filter((a) => a.kind === "event" && eventIds.has(String(a.payload.event_id)))
       .sort((a, b) => String(a.payload.timestamp).localeCompare(String(b.payload.timestamp))),
     run: (artifacts.find((a) => a.kind === "run") || {}).payload || {},
   };
+}
+function latestFixRecord(items, index, timestamp) {
+  return items.filter((item) => item.payload.fix_index === index)
+    .sort((a, b) => String(b.payload[timestamp] || "").localeCompare(String(a.payload[timestamp] || "")))[0] || null;
+}
+function renderFixes(fixes, incident, data) {
+  const approvals = fixes.map((_fix, index) => latestFixRecord(data.approvals, index, "updated_at"));
+  const approvedCount = approvals.filter((item) => item?.payload.approved === true).length;
+  const rows = fixes.map((fix, index) => {
+    const approval = approvals[index];
+    const approved = approval?.payload.approved === true;
+    const execution = latestFixRecord(data.executions, index, "executed_at");
+    const action = String(fix.action || "");
+    const allowlisted = DEMO_FIX_ACTIONS.has(action.trim().toLowerCase());
+    const approvalBadge = approved ? '<span class="badge green">Approved</span>'
+      : approval ? '<span class="badge red">Rejected</span>' : '<span class="badge amber">Pending</span>';
+    const resultBadge = execution
+      ? `<span class="badge ${execution.payload.recovered ? "green" : "red"}">${execution.payload.recovered ? "Recovered" : "Not recovered"}</span>`
+      : "";
+    const controls = `<div class="actions">
+      ${approved ? "" : `<button class="btn" data-fix-approval="${index}" data-approved="true">Approve</button>`}
+      ${approved ? `<button class="btn" data-fix-approval="${index}" data-approved="false">Reject</button>` : ""}
+      ${approved && allowlisted ? `<button class="btn primary" data-fix-execute="${index}">Execute</button>` : ""}
+    </div>`;
+    return `<tr><td><span class="badge ${fix.kind === "mitigate" ? "amber" : fix.kind === "investigate" ? "" : "blue"}">${esc(titleCase(fix.kind))}</span><div class="muted" style="font-size:12px;margin-top:4px">${esc(layerName(fix.layer))}</div></td><td>${esc(tidy(action))}<div class="actions" style="margin-top:8px">${approvalBadge} ${resultBadge} ${controls}</div></td><td class="muted">${esc(tidy(fix.rationale))}</td></tr>`;
+  }).join("");
+  return `<div class="muted" style="margin-bottom:8px">${approvedCount} of ${fixes.length} fixes approved. Only allowlisted demo actions can run.</div><div class="table-wrap" style="border:1px solid var(--line);border-radius:8px"><table><thead><tr><th>Type</th><th>Action and status</th><th>Why</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 function container(title, body, { description = "", counter = "", actions = "", flush = false } = {}) {
   return `<section class="container"><div class="container-head"><div><h2>${esc(title)}${counter !== "" ? ` <span class="counter">(${esc(counter)})</span>` : ""}</h2>${description ? `<p>${description}</p>` : ""}</div>${actions}</div>${flush ? body : `<div class="container-body">${body}</div>`}</section>`;
@@ -255,7 +285,7 @@ async function renderIncident(id) {
   const panels = {
     cause: report ? `<div class="stack">
         <div class="root"><div class="k">Probable root cause (hypothesis)</div><p>${esc(tidy(report.probable_root_cause))}</p></div>
-        ${(report.remediations || []).length ? `<div><h3 style="font-size:16px;margin:0 0 8px">Suggested fixes</h3><div class="table-wrap" style="border:1px solid var(--line);border-radius:8px"><table><thead><tr><th>Type</th><th>Action</th><th>Why</th></tr></thead><tbody>${report.remediations.map((f) => `<tr><td><span class="badge ${f.kind === "mitigate" ? "amber" : f.kind === "investigate" ? "" : "blue"}">${esc(titleCase(f.kind))}</span><div class="muted" style="font-size:12px;margin-top:4px">${esc(layerName(f.layer))}</div></td><td>${esc(tidy(f.action))}</td><td class="muted">${esc(tidy(f.rationale))}</td></tr>`).join("")}</tbody></table></div></div>` : ""}
+        ${(report.remediations || []).length ? `<div><h3 style="font-size:16px;margin:0 0 8px">Suggested fixes</h3>${renderFixes(report.remediations, incident, data)}</div>` : ""}
         <div class="grid cols-2"><div><h3 style="font-size:16px;margin:0 0 10px">How it happened</h3><ol class="chain">${(report.causal_chain || []).map((e) => `<li>${esc(tidy(e.summary))}</li>`).join("")}</ol></div>
         <div class="stack">${(report.alternative_hypotheses || []).length ? `<div><h3 style="font-size:16px;margin:0 0 8px">Ruled less likely</h3><ul class="plain">${report.alternative_hypotheses.map((a) => `<li>${esc(tidy(a.summary))} <span class="muted">(${esc(titleCase(a.confidence?.level || "n/a"))})</span></li>`).join("")}</ul></div>` : ""}
         ${report.uncertainty ? `<div class="alert warn">${ICON.warn}<div><b>What it could not check</b>${esc(tidy(report.uncertainty))}</div></div>` : ""}</div></div></div>`
@@ -273,7 +303,28 @@ async function renderIncident(id) {
   app.querySelectorAll("[data-tab]").forEach((button) => button.addEventListener("click", () => {
     app.querySelectorAll("[data-tab]").forEach((b) => b.setAttribute("aria-selected", String(b === button)));
     document.getElementById("panel").innerHTML = panels[button.dataset.tab];
+    bindFixControls();
   }));
+  bindFixControls();
+  function bindFixControls() {
+    app.querySelectorAll("[data-fix-approval], [data-fix-execute]").forEach((button) => button.addEventListener("click", async () => {
+      button.disabled = true;
+      try {
+        const approvalIndex = button.dataset.fixApproval;
+        const path = `/incidents/${encodeURIComponent(incident.artifact_id)}/fixes/${approvalIndex ?? button.dataset.fixExecute}`;
+        if (approvalIndex !== undefined) {
+          await api(`${path}/approval`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approved: button.dataset.approved === "true" }) });
+        } else {
+          await api(`${path}/execute`, { method: "POST" });
+        }
+        state.artifactsByJob.delete(incident.job_id);
+        await renderIncident(incident.artifact_id);
+      } catch (error) {
+        button.disabled = false;
+        app.insertAdjacentHTML("beforeend", failure(error));
+      }
+    }));
+  }
   app.querySelectorAll("[data-download]").forEach((button) => button.addEventListener("click", () => {
     const json = button.dataset.download === "json";
     const blob = new Blob([json ? JSON.stringify(report, null, 2) : report.markdown], { type: json ? "application/json" : "text/markdown" });
