@@ -47,6 +47,7 @@ def test_saved_example_is_complete_labelled_and_needs_no_ai(tmp_path: Path) -> N
     assert set(incident["payload"]["event_ids"]) <= event_ids
     script = client.get("/ui/app.js").text
     assert "Saved example, not a live analysis" in script and 'href="#/incidents/example"' in script
+    assert "tidy(x?.statement ?? x)" in script  # VM findings store symptoms as objects, database findings as text
     assert client.get("/api/v1/incidents").json()["total"] == 0  # viewing it never adds a fake incident
 
 
