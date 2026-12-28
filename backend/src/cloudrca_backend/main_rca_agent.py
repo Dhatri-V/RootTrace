@@ -11,6 +11,7 @@ from uuid import uuid4
 import structlog
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from .anomaly_signals import recovered_errors
 from .contracts import Layer, ModelRuntimeProvenance, NormalizedEvent, RCAReport
 from .correlation import CorrelationGraph
 from .event_summary import NOTABLE_HEAD as NOTABLE_HEAD  # re-exported for existing callers
@@ -313,6 +314,13 @@ REASONING_RULES = (
 )
 
 
+RECOVERED_RULE = (
+    "7. recovered_errors lists errors that had cleared: after them the same service and route handled clean_requests "
+    "requests without an error, by recovered_at. Such an error did not cause a failure that began after recovered_at, "
+    "so never use it as the root cause or a causal_chain cause of one."
+)
+
+
 def telemetry_coverage(request: MainRcaRequest) -> dict[str, object]:
     """Which layers have evidence and specialist analysis, and which cannot be observed at all."""
     counts: dict[str, int] = {layer.value: 0 for layer in Layer}
@@ -338,6 +346,7 @@ def telemetry_coverage(request: MainRcaRequest) -> dict[str, object]:
 def build_main_rca_prompt(request: MainRcaRequest, prompt_version: str) -> str:
     """Build bounded, canonical context; correlation edges are candidates, not causes."""
     events, series, event_summary = _summarize_events(request)
+    recovered = recovered_errors(request.events)
     payload = {
         "incident": _compact_incident(request),
         "events": events,
@@ -345,6 +354,10 @@ def build_main_rca_prompt(request: MainRcaRequest, prompt_version: str) -> str:
         "specialist_workflow": _compact_workflow(request.workflow) if request.workflow else None,
         "topology": _compact_topology(request.topology, {str(item["event_id"]) for item in events}),
         **({"event_series": series, "event_summary": event_summary} if event_summary else {}),
+        **({"recovered_errors": [
+            {"event_id": event_id, "recovered_at": item.recovered_at.isoformat().replace("+00:00", "Z"), "clean_requests": item.clean_requests}
+            for event_id, item in recovered.items()
+        ]} if recovered else {}),
         "telemetry_coverage": telemetry_coverage(request),
         "knowledge": [
             {"chunk_id": item.chunk.chunk_id, "source": item.chunk.source, "section": item.chunk.section, "text": item.chunk.text}
@@ -364,6 +377,7 @@ def build_main_rca_prompt(request: MainRcaRequest, prompt_version: str) -> str:
         "evidence that one component caused another's failure; evidence_count gives the full support when only some IDs are listed. "
         "topology.unavailable lists relationships that cannot be observed.",
         *REASONING_RULES,
+        *((RECOVERED_RULE,) if recovered else ()),
         *(("knowledge holds general reference notes, not facts about this incident. Use them as hints and never cite them as evidence.",)
           if request.knowledge else ()),
         "Every evidence reference must use an ID from INPUT. Disclose partial specialist execution in uncertainty.",
@@ -458,6 +472,17 @@ def validate_main_rca_report(raw: str, request: MainRcaRequest, config: Speciali
         raise MainRcaValidationError(
             "causal_chain must be acyclic: an effect cannot lead back to its own cause",
             tuple(_issue("cyclic_causal_chain", f"causal_chain.{index}") for index in cyclic),
+        )
+    recovered, started = recovered_errors(request.events), {item.event_id: item.timestamp for item in request.events}
+    cleared = tuple(
+        _issue("recovered_error_as_cause", f"causal_chain.{index}.cause_id")
+        for index, edge in enumerate(report.causal_chain)
+        if edge.cause_id in recovered and edge.effect_id in started and started[edge.effect_id] >= recovered[edge.cause_id].recovered_at
+    )
+    if cleared:
+        raise MainRcaValidationError(
+            "a causal_chain cause is listed in recovered_errors: it had cleared before the effect began, so it is not "
+            "the root cause; explain the failure from the evidence at the time it began", cleared
         )
     components = {item.component_id for item in request.incident.affected_components}
     if report.root_cause_component.component_id not in components:

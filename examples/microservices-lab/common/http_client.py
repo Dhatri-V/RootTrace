@@ -43,4 +43,7 @@ def request_upstream(
             content_type=error.headers.get("Content-Type", "application/json"),
         )
     except (TimeoutError, URLError, OSError) as error:
-        raise UpstreamUnavailable("upstream request failed") from error
+        # URLError wraps the useful part, such as ConnectionRefusedError when the service is not running.
+        reason = error.reason if isinstance(error, URLError) else error
+        detail = f"{type(reason).__name__}: {reason}" if isinstance(reason, Exception) else str(reason)
+        raise UpstreamUnavailable(f"upstream request failed: {detail}") from error
