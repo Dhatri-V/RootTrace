@@ -42,7 +42,7 @@ Creates in one region: VPC (2 public + 2 isolated subnets, no NAT gateway), ALB,
    aws secretsmanager put-secret-value --profile cloudrca-deploy --secret-id cloudrca/openrouter-api-key --secret-string "$OPENROUTER_API_KEY"
    aws ecs update-service --profile cloudrca-deploy --cluster cloudrca --service worker --force-new-deployment
    ```
-5. Open the `app_url` output.
+5. Open the `app_url` output. The browser console is at `/ui/`.
 
 **Tear it all down after the demo** (it costs money every hour it runs):
 

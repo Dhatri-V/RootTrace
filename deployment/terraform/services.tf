@@ -296,6 +296,21 @@ resource "aws_ecs_service" "service" {
   }
 }
 
+# A rule holds at most five paths, so the console has its own.
+resource "aws_lb_listener_rule" "console" {
+  listener_arn = aws_lb_listener.http.arn
+  priority     = 20
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.api.arn
+  }
+  condition {
+    path_pattern {
+      values = ["/ui", "/ui/*"]
+    }
+  }
+}
+
 # ---------- Worker auto scaling on queue depth (1 to var.worker_max_tasks) ----------
 
 resource "aws_appautoscaling_target" "worker" {
