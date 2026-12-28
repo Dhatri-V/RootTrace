@@ -189,3 +189,103 @@ def test_database_pool_fault_requests_release_on_interrupt(
 
     assert database_exhaustion.main() == 130
     assert calls == ["POST", "GET", "DELETE"]
+
+
+def test_all_fault_scripts_default_to_dry_run_without_side_effects(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(
+        service_crash,
+        "_start_service",
+        lambda *args: pytest.fail("service_crash dry-run must not start a service"),
+    )
+    monkeypatch.setattr(
+        injected_latency,
+        "_make_server",
+        lambda *args: pytest.fail("injected_latency dry-run must not start a proxy"),
+    )
+    monkeypatch.setattr(
+        database_exhaustion,
+        "_control_request",
+        lambda *args, **kwargs: pytest.fail("database_exhaustion dry-run must not call API"),
+    )
+
+    monkeypatch.setattr(sys, "argv", ["service_crash.py", "--service", "inventory", "--port", "8002"])
+    assert service_crash.main() == 0
+    assert "Dry run" in capsys.readouterr().out
+
+    monkeypatch.setattr(sys, "argv", ["injected_latency.py", "--service", "orders", "--target-port", "8001"])
+    assert injected_latency.main() == 0
+    assert "Dry run" in capsys.readouterr().out
+
+    monkeypatch.setattr(sys, "argv", ["database_exhaustion.py", "--service", "orders"])
+    assert database_exhaustion.main() == 0
+    assert "Dry run" in capsys.readouterr().out
+
+
+def test_service_crash_restores_child_process_on_interrupt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+
+    class _FakeProcess:
+        def __init__(self, pid: int) -> None:
+            self.pid = pid
+
+    started = iter([_FakeProcess(1001), _FakeProcess(1002)])
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["service_crash.py", "--service", "inventory", "--port", "8002", "--duration", "5", "--apply"],
+    )
+
+    def start_service(*args: object) -> _FakeProcess:
+        events.append("start")
+        return next(started)
+
+    def stop_process(process: _FakeProcess) -> None:
+        events.append(f"stop:{process.pid}")
+
+    monkeypatch.setattr(service_crash, "_start_service", start_service)
+    monkeypatch.setattr(service_crash, "_stop_owned_process", stop_process)
+    monkeypatch.setattr(service_crash.time, "sleep", lambda _s: (_ for _ in ()).throw(KeyboardInterrupt()))
+
+    assert service_crash.main() == 130
+    assert events == ["start", "stop:1001", "start"]
+
+
+def test_service_crash_restores_child_process_on_interrupt_during_initial_stop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+
+    class _FakeProcess:
+        def __init__(self, pid: int) -> None:
+            self.pid = pid
+
+    started = iter([_FakeProcess(1001), _FakeProcess(1002)])
+    stop_calls = 0
+
+    def interrupt_initial_stop(process: _FakeProcess) -> None:
+        nonlocal stop_calls
+        stop_calls += 1
+        events.append(f"stop:{process.pid}")
+        if stop_calls == 1:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["service_crash.py", "--service", "inventory", "--port", "8002", "--duration", "5", "--apply"],
+    )
+
+    def start_service(*args: object) -> _FakeProcess:
+        events.append("start")
+        return next(started)
+
+    monkeypatch.setattr(service_crash, "_start_service", start_service)
+    monkeypatch.setattr(service_crash, "_stop_owned_process", interrupt_initial_stop)
+
+    assert service_crash.main() == 130
+    assert events == ["start", "stop:1001", "stop:1001", "start"]

@@ -89,22 +89,28 @@ def _make_handler(target_port: int, delay_ms: int) -> type[BaseHTTPRequestHandle
                 response_headers = error.headers
             except (URLError, TimeoutError, OSError) as error:
                 response_body = f"upstream request failed: {error}".encode("utf-8")
-                self.send_response(502)
-                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                try:
+                    self.send_response(502)
+                    self.send_header("Content-Type", "text/plain; charset=utf-8")
+                    self.send_header("Content-Length", str(len(response_body)))
+                    self.end_headers()
+                    if self.command != "HEAD":
+                        self.wfile.write(response_body)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    return
+                return
+
+            try:
+                self.send_response(status)
+                for name, value in response_headers.items():
+                    if name.lower() not in HOP_BY_HOP_HEADERS:
+                        self.send_header(name, value)
                 self.send_header("Content-Length", str(len(response_body)))
                 self.end_headers()
                 if self.command != "HEAD":
                     self.wfile.write(response_body)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 return
-
-            self.send_response(status)
-            for name, value in response_headers.items():
-                if name.lower() not in HOP_BY_HOP_HEADERS:
-                    self.send_header(name, value)
-            self.send_header("Content-Length", str(len(response_body)))
-            self.end_headers()
-            if self.command != "HEAD":
-                self.wfile.write(response_body)
 
         def do_GET(self) -> None:
             self._forward()

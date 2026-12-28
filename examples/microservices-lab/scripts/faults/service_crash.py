@@ -70,12 +70,21 @@ def _service_environment(service: str, database_path: str) -> dict[str, str]:
 def _stop_owned_process(process: subprocess.Popen[bytes]) -> None:
     if process.poll() is not None:
         return
-    process.terminate()
+    try:
+        process.terminate()
+    except KeyboardInterrupt:
+        process.kill()
+        process.wait(timeout=5)
+        raise
     try:
         process.wait(timeout=5)
     except subprocess.TimeoutExpired:
         process.kill()
         process.wait(timeout=5)
+    except KeyboardInterrupt:
+        process.kill()
+        process.wait(timeout=5)
+        raise
 
 
 def _start_service(
@@ -192,32 +201,33 @@ def main() -> int:
     interrupted = False
     fault_started = False
     try:
-        _stop_owned_process(process)
-        fault_started = True
-        print(
-            f"Fault active: {args.service} on 127.0.0.1:{args.port} is unavailable "
-            f"for up to {args.duration}s. The script will restart its own process in cleanup.",
-            file=sys.stderr,
-            flush=True,
-        )
         try:
+            _stop_owned_process(process)
+            fault_started = True
+            print(
+                f"Fault active: {args.service} on 127.0.0.1:{args.port} is unavailable "
+                f"for up to {args.duration}s. The script will restart its own process in cleanup.",
+                file=sys.stderr,
+                flush=True,
+            )
             time.sleep(args.duration)
         except KeyboardInterrupt:
             interrupted = True
             print("Interrupted; restoring service availability now.", file=sys.stderr, flush=True)
     finally:
-        if fault_started:
-            try:
-                restored = _start_service(args.service, args.port, environment)
-            except (OSError, RuntimeError, ValueError) as error:
-                print(f"Service restoration failed: {error}", file=sys.stderr)
-                return 1
-            print(
-                f"Service restored and healthy on 127.0.0.1:{args.port} "
-                f"(PID {restored.pid}). It remains running after this script exits.",
-                file=sys.stderr,
-                flush=True,
-            )
+        if not fault_started:
+            _stop_owned_process(process)
+        try:
+            restored = _start_service(args.service, args.port, environment)
+        except (OSError, RuntimeError, ValueError) as error:
+            print(f"Service restoration failed: {error}", file=sys.stderr)
+            return 1
+        print(
+            f"Service restored and healthy on 127.0.0.1:{args.port} "
+            f"(PID {restored.pid}). It remains running after this script exits.",
+            file=sys.stderr,
+            flush=True,
+        )
 
     return 130 if interrupted else 0
 
