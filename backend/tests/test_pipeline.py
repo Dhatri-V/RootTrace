@@ -12,7 +12,7 @@ from cloudrca_backend.api import AnalysisResult, ArtifactKind, JobStatus
 from cloudrca_backend.pipeline import AnalysisAgents, RcaPipeline, build_production_pipeline
 from cloudrca_backend.routing import load_routing_config
 from cloudrca_backend.settings import SettingsError
-from cloudrca_backend.specialist_runtime import JCodeProviderError, JCodeTimeoutError
+from cloudrca_backend.specialist_runtime import JCodeProviderError, JCodeTimeoutError, TokenUsage
 
 ROUTING = load_routing_config(Path(__file__).resolve().parents[2] / "config" / "routing" / "aiops2025.yaml")
 
@@ -119,6 +119,31 @@ def test_specialist_timeouts_fail_job_without_reports(aiops_jsonl: bytes, script
     assert all("timeout" in str(item["summary"]) for item in incidents)
     assert not artifacts(result, ArtifactKind.REPORT) and not artifacts(result, ArtifactKind.FINDING)
     assert transport.prompts["main_rca"] == []
+
+
+def test_incidents_record_time_and_tokens_for_each_agent(aiops_jsonl: bytes, scripted_jcode: Any, agents_for: Any) -> None:
+    transport = scripted_jcode()
+    transport.usage = TokenUsage(input_tokens=100, output_tokens=20)
+    incidents = artifacts(run(aiops_jsonl, lambda: agents_for(transport)), ArtifactKind.INCIDENT)
+    for incident in incidents:
+        assert isinstance(incident["duration_ms"], int) and incident["duration_ms"] >= 0
+        agents = list(incident["specialist_workflow"]["executions"])  # type: ignore[index]
+        if incident["analysis_outcome"] == "rca_reported":
+            agents.append(incident["main_rca_usage"])
+            assert incident["main_rca_usage"]["model"] == "glm-test"  # type: ignore[index]
+        else:
+            assert "main_rca_usage" not in incident  # the main agent never ran
+        assert all((item["input_tokens"], item["output_tokens"]) == (100, 20) and item["duration_ms"] >= 0 for item in agents)
+
+
+def test_unreported_tokens_and_failed_agents_are_not_recorded_as_zero(
+    aiops_jsonl: bytes, scripted_jcode: Any, agents_for: Any
+) -> None:
+    transport = scripted_jcode({"main_rca": ["not json"] * 2})
+    incidents = artifacts(run(aiops_jsonl, lambda: agents_for(transport)), ArtifactKind.INCIDENT)
+    failed = next(item for item in incidents if item["analysis_outcome"] == "rca_failed")
+    assert failed["main_rca_usage"] == {"model": None, "duration_ms": None, "input_tokens": None, "output_tokens": None}
+    assert failed["specialist_workflow"]["executions"][0]["input_tokens"] is None  # type: ignore[index]
 
 
 def test_invalid_rca_output_yields_partial_job(aiops_jsonl: bytes, scripted_jcode: Any, agents_for: Any) -> None:
