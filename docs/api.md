@@ -28,6 +28,6 @@ Off unless `CLOUDRCA_SHOP_DEPLOY_COMMAND` (the shop's deploy tool) and `CLOUDRCA
 
 The server allows it only when the report's confidence is at least 0.7, a new error began within 60 minutes after the latest deployment, that deployment changed the failing service, an earlier working version exists, and test orders are failing now. These are fixed rules, checked again after the approval. Text from the AI is never run.
 
-RootTrace places three test orders before and three after. The result is `recovered` only if every later order is saved, otherwise `not_recovered`. Each incident gets one attempt. A `blocked` approval changed nothing and can be given again. Test orders that succeed are real orders in the shop.
+RootTrace places three test orders before and three after. The result is `recovered` only if every later order is saved, otherwise `not_recovered`. Each incident gets one attempt. A `blocked` approval changed nothing and can be given again. The deploy tool refuses if a newer commit is running by then. Test orders that succeed are real orders in the shop.
 
 There is no login yet, so anyone who can reach the API can approve. Keep it on your own machine or a trusted network.

@@ -8,9 +8,10 @@ import json
 import os
 import re
 import shutil
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, cast
 from uuid import uuid4
@@ -240,6 +241,7 @@ incident_reviews_table = Table(
     Column("created_at", Text, nullable=False),
 )
 
+ROLLBACK_LIMIT = timedelta(minutes=10)  # longer than any attempt can take, so its process must have stopped
 rollbacks_table = Table(
     "incident_rollbacks", metadata,
     Column("incident_key", Text, primary_key=True),  # one attempt per incident, enforced by the database
@@ -403,10 +405,10 @@ class JobRepository:
             row = connection.execute(select(rollbacks_table).where(rollbacks_table.c.incident_key == key)).first()
         if row is None:
             return None
-        return Rollback(
-            state=str(row.state), approved_by=str(row.approved_by),
-            approved_at=datetime.fromisoformat(str(row.approved_at)), detail=json.loads(str(row.detail)),
-        )
+        state, detail, approved_at = str(row.state), json.loads(str(row.detail)), datetime.fromisoformat(str(row.approved_at))
+        if state == "running" and datetime.now(UTC) - approved_at > ROLLBACK_LIMIT:
+            state, detail = "not_recovered", {"message": "RootTrace stopped during the rollback. Check the shop now."}
+        return Rollback(state=state, approved_by=str(row.approved_by), approved_at=approved_at, detail=detail)
 
     def claim_rollback(self, key: str, approver: str) -> bool:
         """Record an approval; False when this incident already had its attempt. A blocked one changed nothing."""
@@ -429,15 +431,6 @@ class JobRepository:
         with self.engine.begin() as connection:
             connection.execute(
                 update(rollbacks_table).where(rollbacks_table.c.incident_key == key).values(state=state, detail=json.dumps(detail))
-            )
-
-    def interrupted_rollbacks(self) -> None:
-        """After a restart nobody is watching a running rollback any more, so an engineer has to look."""
-        message = {"message": "RootTrace stopped during the rollback. Check the shop now."}
-        with self.engine.begin() as connection:
-            connection.execute(
-                update(rollbacks_table).where(rollbacks_table.c.state == "running")
-                .values(state="not_recovered", detail=json.dumps(message))
             )
 
     def create(self, payload: dict[str, object]) -> Job:
@@ -691,8 +684,6 @@ def create_app(
     repository = JobRepository(database, blobs)
     intake = LiveIntake(repository.engine)
     app = FastAPI(title="CloudRCA API", version="1.0.0")
-    if shop is not None:
-        repository.interrupted_rollbacks()
 
     def dispatch(job_id: str, tasks: BackgroundTasks) -> None:
         if queue is None:
@@ -890,32 +881,38 @@ def create_app(
                 )
         return tuple(sorted(matches.values(), key=lambda item: -item.score)[:SIMILAR_LIMIT])
 
-    def rollback_evidence(incident_id: str) -> tuple[str, dict[str, object] | None, list[dict[str, object]]]:
-        """The incident's key, its report and its own events. Re-analyzed logs share one key, so one attempt."""
+    def rollback_evidence(
+        incident_id: str,
+    ) -> tuple[str, dict[str, object] | None, list[dict[str, object]], list[dict[str, object]]]:
+        """The incident's key, report, own events and all analyzed logs. Re-analyzed logs share one key, so one attempt."""
         incident = incident_detail(incident_id)
         key, ids = str(incident.payload.get("incident_id")), set(cast(list[str], incident.payload.get("event_ids") or []))
         items = repository.artifacts(incident.job_id)
         report = next((item.payload for item in items if item.kind is ArtifactKind.REPORT and item.payload.get("incident_id") == key), None)
-        return key, report, [item.payload for item in items if item.kind is ArtifactKind.EVENT and item.payload.get("event_id") in ids]
+        logs = [item.payload for item in items if item.kind is ArtifactKind.EVENT]
+        return key, report, [item for item in logs if item.get("event_id") in ids], logs
 
     @app.get("/api/v1/incidents/{incident_id}/rollback", response_model=Rollback)
     def rollback_status(incident_id: str) -> Rollback:
         """What happened, or whether undoing the latest deployment would be safe. Never changes the shop."""
-        key, report, events = rollback_evidence(incident_id)
-        if saved := repository.rollback(key):
+        key, report, events, logs = rollback_evidence(incident_id)
+        saved = repository.rollback(key)
+        if saved and (saved.state != "blocked" or shop is None or report is None):
             return saved
         if shop is None or report is None:
             return Rollback(state="off")
         try:
-            decision = plan(report, events, shop.run("history", 60))
+            decision = plan(report, events, shop.run("history", timeout=60), logs)
         except RollbackError as error:
-            return Rollback(state="unavailable", detail={"message": str(error)})
+            return saved or Rollback(state="unavailable", detail={"message": str(error)})
+        if saved:  # nothing was changed, so it can be approved again for what is deployed now
+            return saved.model_copy(update={"detail": {**saved.detail, **decision}})
         return Rollback(state="ready" if decision["safe"] else "unsafe", detail=decision)
 
     @app.post("/api/v1/incidents/{incident_id}/rollback", status_code=202, response_model=Rollback)
     def approve_rollback(incident_id: str, request: RollbackApproval, tasks: BackgroundTasks) -> Rollback:
         """An engineer's approval is the only way to start a rollback."""
-        key, report, events = rollback_evidence(incident_id)
+        key, report, events, logs = rollback_evidence(incident_id)
         if shop is None or report is None:
             raise HTTPException(status_code=409, detail="rollback is not set up for this incident")
         if not repository.claim_rollback(key, request.approver_name.strip()):
@@ -923,12 +920,19 @@ def create_app(
 
         def run() -> None:
             try:
-                state, detail = carry_out(shop, report, events, request.version)
+                state, detail = carry_out(shop, report, events, request.version, logs)
             except Exception as error:  # the attempt must never stay "running"
                 logger.error("shop_rollback_failed", error_type=type(error).__name__)
                 state, detail = "not_recovered", {"message": "The rollback stopped unexpectedly. Check the shop now."}
-            repository.finish_rollback(key, state, detail)
-            logger.info("shop_rollback_finished", state=state)
+            for wait in (1, 4, 10, 0):  # the shop has already changed, so a busy database must not lose the result
+                try:
+                    repository.finish_rollback(key, state, detail)
+                except SQLAlchemyError as error:
+                    logger.error("shop_rollback_not_saved", state=state, error_type=type(error).__name__)
+                    time.sleep(wait)
+                else:
+                    logger.info("shop_rollback_finished", state=state)
+                    return
 
         tasks.add_task(run)
         return cast(Rollback, repository.rollback(key))

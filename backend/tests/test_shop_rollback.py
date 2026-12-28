@@ -6,14 +6,17 @@ import json
 import sys
 import threading
 from collections.abc import Iterator
+from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
 
 import pytest
+from cloudrca_backend import api
 from cloudrca_backend.api import create_app
 from cloudrca_backend.shop_rollback import Shop, load_shop, plan
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import OperationalError
 
 TOOL = """
 import json, sys
@@ -23,11 +26,12 @@ log = here / "calls"; log.write_text((log.read_text() if log.exists() else "") +
 history = json.loads((here / "history.json").read_text())
 if sys.argv[1:] == ["history"]:
     for item in history: print(json.dumps(item))
-elif sys.argv[1:] == ["rollback"]:
+elif sys.argv[1:] == ["rollback", history[-1]["commit"]]:
     mode = (here / "mode").read_text()
     if mode == "crash": sys.exit("Another deployment is running. password=hunter2secret")
     if mode == "fixes": (here / "broken").unlink()
-    print(json.dumps({**history[-1], "version": "v3", "commit": "a" * 40, "action": "rollback", "restored_version": "v1", "healthy": True}))
+    print(json.dumps({**history[-1], "version": "v3", "commit": "a" * 40, "action": "rollback", "restored_version": "v1",
+                      "rolled_back_version": "v9" if mode == "other" else "v2", "healthy": True}))
 else: sys.exit("unexpected")
 """
 
@@ -99,11 +103,11 @@ def shop(tmp_path: Path) -> Iterator[tuple[Path, Shop]]:
     server.server_close()
 
 
-def incident(client: TestClient, events: list[dict[str, Any]]) -> str:
+def incident(client: TestClient, events: list[dict[str, Any]], others: list[dict[str, Any]] | None = None) -> str:
     job = client.post("/api/v1/analysis-jobs", json={"payload": {}}).json()["job_id"]
     def save(kind: str, payload: dict[str, Any]) -> str:
         return str(client.post(f"/api/v1/analysis-jobs/{job}/artifacts?kind={kind}", json=payload).json()["artifact_id"])
-    for event in events:
+    for event in [*events, *(others or [])]:
         save("event", event)
     save("report", REPORT)
     return save("incident", {"incident_id": "incident-one", "event_ids": [event["event_id"] for event in events]})
@@ -132,10 +136,12 @@ def test_approval_rolls_back_once_and_proves_recovery(tmp_path: Path, shop: tupl
     # The same logs analyzed again are the same incident, so there is no second attempt.
     again = f"/api/v1/incidents/{incident(client, [failure(11)])}/rollback"
     assert approve(client, path).status_code == approve(client, again).status_code == 409
-    assert calls(folder).count("rollback") == 1
+    assert [call for call in calls(folder) if call != "history"] == ["rollback " + "b" * 40]
 
 
-@pytest.mark.parametrize(("mode", "message"), [("nothing", "test orders still fail"), ("crash", "Another deployment is running")])
+@pytest.mark.parametrize(("mode", "message"), [
+    ("nothing", "test orders still fail"), ("crash", "Another deployment is running"), ("other", "different version"),
+])
 def test_a_failed_recovery_is_reported_and_not_repeated(tmp_path: Path, shop: tuple[Path, Shop], mode: str, message: str) -> None:
     folder, target = shop
     (folder / "mode").write_text(mode)
@@ -163,7 +169,7 @@ def test_unsafe_outdated_or_unneeded_approvals_change_nothing(tmp_path: Path, sh
     (folder / "broken").unlink()
     assert approve(other, path).status_code == 202  # nothing was changed, so it may be approved again
     assert "not failing now" in other.get(path).json()["detail"]["message"]
-    assert "rollback" not in calls(folder)
+    assert set(calls(folder)) == {"history"}
 
 
 def test_an_approval_needs_a_name_and_a_configured_shop(tmp_path: Path, shop: tuple[Path, Shop]) -> None:
@@ -175,13 +181,76 @@ def test_an_approval_needs_a_name_and_a_configured_shop(tmp_path: Path, shop: tu
     assert off.get(path).json()["state"] == "off" and approve(off, path).status_code == 409
 
 
-def test_a_restart_during_a_rollback_asks_for_an_engineer(tmp_path: Path, shop: tuple[Path, Shop]) -> None:
-    from cloudrca_backend.api import JobRepository
-
-    assert JobRepository(tmp_path / "jobs.sqlite3").claim_rollback("incident-one", "Asha")
+def test_a_rollback_that_stopped_midway_asks_for_an_engineer(
+    tmp_path: Path, shop: tuple[Path, Shop], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert api.JobRepository(tmp_path / "jobs.sqlite3").claim_rollback("incident-one", "Asha")
     client = TestClient(create_app(tmp_path / "jobs.sqlite3", shop=shop[1]))
-    status = client.get(f"/api/v1/incidents/{incident(client, [failure(11)])}/rollback").json()
+    path = f"/api/v1/incidents/{incident(client, [failure(11)])}/rollback"
+    assert client.get(path).json()["state"] == "running", "another process may still be working on it"
+    monkeypatch.setattr(api, "ROLLBACK_LIMIT", timedelta(0))
+    status = client.get(path).json()
+    assert approve(client, path).status_code == 409
     assert status["state"] == "not_recovered" and "Check the shop" in status["detail"]["message"]
+
+
+def test_an_error_seen_before_the_deployment_in_another_incident_is_not_new(tmp_path: Path, shop: tuple[Path, Shop]) -> None:
+    client = TestClient(create_app(tmp_path / "jobs.sqlite3", shop=shop[1]))
+    shown = client.get(f"/api/v1/incidents/{incident(client, [failure(11)], others=[failure(2)])}/rollback").json()
+    assert shown["state"] == "unsafe"
+
+
+def test_versions_removed_by_a_rollback_do_not_count_as_working() -> None:
+    history = [
+        change(1, 0, ["orders"]), change(2, 1, ["orders"]),
+        {**change(1, 2, ["orders"]), "version": "v3", "action": "rollback", "restored_version": "v1", "healthy": False},
+        {**change(2, 10, ["orders"]), "version": "v4", "commit": "c" * 40},
+    ]
+    assert failed_checks(REPORT, [failure(11)], history) == ["Earlier working version"]
+
+
+def test_a_blocked_approval_can_be_retried_once_the_tool_answers(tmp_path: Path, shop: tuple[Path, Shop]) -> None:
+    folder, target = shop
+    client = TestClient(create_app(tmp_path / "jobs.sqlite3", shop=target))
+    path = f"/api/v1/incidents/{incident(client, [failure(11)])}/rollback"
+    (folder / "history.json").write_text("not json")
+    approve(client, path)
+    assert client.get(path).json()["state"] == "blocked"
+    (folder / "history.json").write_text(json.dumps(HISTORY))
+    shown = client.get(path).json()
+    assert (shown["state"], shown["approved_by"], shown["detail"]["change"]["version"]) == ("blocked", "Asha", "v2")
+    approve(client, path)
+    assert client.get(path).json()["state"] == "recovered"
+
+
+def test_a_busy_database_does_not_lose_the_result(
+    tmp_path: Path, shop: tuple[Path, Shop], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    save, failures = api.JobRepository.finish_rollback, [1, 1]
+
+    def busy(self: api.JobRepository, *args: Any) -> None:
+        if failures:
+            failures.pop()
+            raise OperationalError("update", {}, Exception("database is locked"))
+        save(self, *args)
+
+    monkeypatch.setattr(api.JobRepository, "finish_rollback", busy)
+    monkeypatch.setattr(api.time, "sleep", lambda _seconds: None)
+    client = TestClient(create_app(tmp_path / "jobs.sqlite3", shop=shop[1]))
+    path = f"/api/v1/incidents/{incident(client, [failure(11)])}/rollback"
+    approve(client, path)
+    assert client.get(path).json()["state"] == "recovered"
+
+
+@pytest.mark.parametrize("wrong", [{"services_changed": None}, {"deployed_at": None}, {"deployed_at": "soon"}, {"commit": "--help"}])
+def test_malformed_change_records_are_never_trusted(tmp_path: Path, shop: tuple[Path, Shop], wrong: dict[str, Any]) -> None:
+    folder, target = shop
+    (folder / "history.json").write_text(json.dumps([HISTORY[0], {**HISTORY[1], **wrong}]))
+    client = TestClient(create_app(tmp_path / "jobs.sqlite3", shop=target))
+    path = f"/api/v1/incidents/{incident(client, [failure(11)])}/rollback"
+    assert client.get(path).json()["state"] == "unavailable"
+    approve(client, path)
+    assert client.get(path).json()["state"] == "blocked"
 
 
 def test_cut_off_history_is_never_trusted(tmp_path: Path, shop: tuple[Path, Shop]) -> None:
