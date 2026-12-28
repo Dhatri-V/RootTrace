@@ -203,7 +203,7 @@ locals {
     { name = "CLOUDRCA_MAIN_RCA_TIMEOUT_SECONDS", value = "300" },
     { name = "CLOUDRCA_MAIN_RCA_MAX_EVENTS", value = "100" },
     { name = "CLOUDRCA_MAIN_RCA_MAX_PROMPT_CHARACTERS", value = "50000" },
-    { name = "CLOUDRCA_MAIN_RCA_MAX_REPAIR_ATTEMPTS", value = "2" },
+    { name = "CLOUDRCA_MAIN_RCA_MAX_REPAIR_ATTEMPTS", value = "3" },
     { name = "CLOUDRCA_MAIN_RCA_PROMPT_VERSION", value = "main-rca-v2" },
     { name = "CLOUDRCA_PIPELINE_MAX_INCIDENTS", value = "10" },
   ]

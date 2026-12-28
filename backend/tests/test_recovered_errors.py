@@ -10,8 +10,14 @@ from typing import Any
 
 import pytest
 from cloudrca_backend.anomaly_signals import recovered_errors
-from cloudrca_backend.contracts import NormalizedEvent
-from cloudrca_backend.main_rca_agent import MainRcaAgent, MainRcaRequest, build_main_rca_prompt
+from cloudrca_backend.contracts import Layer, NormalizedEvent
+from cloudrca_backend.main_rca_agent import (
+    MainRcaAgent,
+    MainRcaRequest,
+    MainRcaValidationError,
+    build_main_rca_prompt,
+    validate_main_rca_report,
+)
 from cloudrca_backend.normalization import normalize_file
 from cloudrca_backend.specialist_runtime import JCodeResponse, JCodeSession, SpecialistRuntimeConfig
 from test_main_rca_agent import Transport, config, report
@@ -116,3 +122,14 @@ def test_each_repair_repeats_every_earlier_mistake(tmp_path: Path) -> None:
     first, second = (prompt.split("INVALID_RESPONSE=")[0] for prompt in prompts[1:])
     assert "outside the supplied context" in first and "recovered_errors" not in first
     assert "outside the supplied context" in second and old in second
+
+
+def test_one_rejection_names_every_mistake(tmp_path: Path) -> None:
+    incident, old, new = outage(tmp_path)
+    layers = incident.incident.model_copy(update={"affected_layers": {Layer.HYPERVISOR, Layer.APPLICATION}})
+    with pytest.raises(MainRcaValidationError) as error:
+        validate_main_rca_report(blaming(old, new), incident.model_copy(update={"incident": layers}), config())
+    assert [issue["type"] for issue in error.value.issues] == [
+        "recovered_error_as_cause", "missing_alternative_hypotheses", "missing_uncertainty"
+    ]
+    assert old in str(error.value) and "alternative hypotheses" in str(error.value)

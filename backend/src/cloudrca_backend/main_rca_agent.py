@@ -116,7 +116,7 @@ def load_main_rca_runtime_config(settings: Settings, environ: Mapping[str, str])
             timeout_seconds=_number(environ, "CLOUDRCA_MAIN_RCA_TIMEOUT_SECONDS", 60),
             max_events=_integer(environ, "CLOUDRCA_MAIN_RCA_MAX_EVENTS", 100),
             max_prompt_characters=_integer(environ, "CLOUDRCA_MAIN_RCA_MAX_PROMPT_CHARACTERS", 50_000),
-            max_repair_attempts=_integer(environ, "CLOUDRCA_MAIN_RCA_MAX_REPAIR_ATTEMPTS", 2),
+            max_repair_attempts=_integer(environ, "CLOUDRCA_MAIN_RCA_MAX_REPAIR_ATTEMPTS", 3),
             max_retries=_integer(environ, "CLOUDRCA_MAIN_RCA_MAX_RETRIES", 2),
             retry_backoff_seconds=_number(environ, "CLOUDRCA_MAIN_RCA_RETRY_BACKOFF_SECONDS", 1.0),
             prompt_version=environ.get("CLOUDRCA_MAIN_RCA_PROMPT_VERSION", "main-rca-v2").strip(),
@@ -429,8 +429,16 @@ def validate_main_rca_report(raw: str, request: MainRcaRequest, config: Speciali
         errors = exc.errors(include_input=False, include_url=False)
         issues = tuple(_schema_issue(item) for item in errors)
         raise MainRcaValidationError(json.dumps(errors, default=str, sort_keys=True), issues) from exc
+    # Collect every problem, so one repair can fix them all.
+    messages: list[str] = []
+    issues_found: list[dict[str, str]] = []
+
+    def reject(message: str, issues: tuple[dict[str, str], ...]) -> None:
+        messages.append(message)
+        issues_found.extend(issues)
+
     if report.incident_id != request.incident.incident_id:
-        raise MainRcaValidationError(
+        reject(
             "report incident_id does not match input incident", (_issue("incident_id_mismatch", "incident_id"),)
         )
     allowed = _allowed_ids(request)
@@ -456,7 +464,7 @@ def validate_main_rca_report(raw: str, request: MainRcaRequest, config: Speciali
         _issue("unknown_evidence_reference", f"{path}.reference_id") for path, item in references if item.reference_id not in allowed
     )
     if unknown:
-        raise MainRcaValidationError("report references evidence outside the supplied context", unknown)
+        reject("report references evidence outside the supplied context", unknown)
     event_ids = {item.reference_id for item in request.incident.source_events}
     missing_event_evidence = []
     if not any(item.reference_id in event_ids for item in report.evidence):
@@ -467,12 +475,12 @@ def validate_main_rca_report(raw: str, request: MainRcaRequest, config: Speciali
         if not any(item.reference_id in event_ids for item in edge.evidence)
     )
     if missing_event_evidence:
-        raise MainRcaValidationError(
+        reject(
             "report-level and causal-chain evidence must cite supplied events", tuple(missing_event_evidence)
         )
     cyclic = _cyclic_edge_indices(report)
     if cyclic:
-        raise MainRcaValidationError(
+        reject(
             "causal_chain must be acyclic: an effect cannot lead back to its own cause",
             tuple(_issue("cyclic_causal_chain", f"causal_chain.{index}") for index in cyclic),
         )
@@ -483,7 +491,7 @@ def validate_main_rca_report(raw: str, request: MainRcaRequest, config: Speciali
         if edge.cause_id in recovered and edge.effect_id in started and started[edge.effect_id] >= recovered[edge.cause_id].recovered_at
     )
     if cleared:
-        raise MainRcaValidationError(
+        reject(
             "these causal_chain causes are in recovered_errors and had cleared before their effect began: "
             f"{', '.join(sorted({edge.cause_id for edge in report.causal_chain if edge.cause_id in recovered}))}. Remove those "
             "edges and do not name these errors in probable_root_cause; explain the failure from the events at the time it began",
@@ -491,13 +499,13 @@ def validate_main_rca_report(raw: str, request: MainRcaRequest, config: Speciali
         )
     components = {item.component_id for item in request.incident.affected_components}
     if report.root_cause_component.component_id not in components:
-        raise MainRcaValidationError(
+        reject(
             "root cause component is not affected by the incident",
             (_issue("root_cause_component_not_affected", "root_cause_component.component_id"),),
         )
     partial = request.workflow is not None and request.workflow.status is not WorkflowStatus.SUCCESS
     if partial and not report.uncertainty:
-        raise MainRcaValidationError(
+        reject(
             "partial specialist execution requires explicit uncertainty", (_issue("missing_uncertainty", "uncertainty"),)
         )
     if len(request.incident.affected_layers) > 1:
@@ -508,9 +516,11 @@ def validate_main_rca_report(raw: str, request: MainRcaRequest, config: Speciali
         if not report.uncertainty:
             gaps.append(_issue("missing_uncertainty", "uncertainty"))
         if gaps:
-            raise MainRcaValidationError(
+            reject(
                 "cross-layer incidents require alternative hypotheses and explicit uncertainty", tuple(gaps)
             )
+    if messages:
+        raise MainRcaValidationError("; ".join(messages), tuple(issues_found))
     return report.model_copy(
         update={
             "runtime": ModelRuntimeProvenance(
