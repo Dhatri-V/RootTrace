@@ -306,7 +306,16 @@ async function allIncidents(force = false) {
   items.sort((a, b) => String(b.payload.timestamp || "").localeCompare(String(a.payload.timestamp || "")));
   state.incidents = items;
   updateCriticalAlert(items);
+  drawRecent();
   return items;
+}
+function drawRecent() {
+  const items = (state.incidents || []).slice(0, 7);
+  const open = decodeURIComponent(location.hash.split("/")[2] || "");
+  document.getElementById("recent").innerHTML = items.length ? `<h2>Recent</h2>${items.map((item) => {
+    const [kind, text] = OUTCOME[item.payload.analysis_outcome] || ["idle", "Not analyzed"];
+    return `<a href="#/incidents/${esc(item.artifact_id)}"${item.artifact_id === open ? ' aria-current="page"' : ""} title="${esc(summaryOf(item.payload))}"><i class="${kind}"></i><span>${esc(summaryOf(item.payload))}</span><small>${esc(layerName(item.payload.layer))} · ${esc(text)}</small></a>`;
+  }).join("")}` : "";
 }
 async function jobArtifacts(jobId) {
   if (!state.artifactsByJob.has(jobId)) state.artifactsByJob.set(jobId, await api(`/analysis-jobs/${jobId}/artifacts`));
@@ -329,35 +338,18 @@ function container(title, body, { description = "", counter = "", actions = "", 
   return `<section class="container"><div class="container-head"><div><h2>${esc(title)}${counter !== "" ? ` <span class="counter">(${esc(counter)})</span>` : ""}</h2>${description ? `<p>${description}</p>` : ""}</div>${actions}</div>${flush ? body : `<div class="container-body">${body}</div>`}</section>`;
 }
 function pageHead(crumbs, title, description = "", actions = "") {
-  const trail = crumbs.map(([label, href]) => (href ? `<a href="${href}">${esc(label)}</a>` : `<span>${esc(label)}</span>`)).join('<span class="sep">›</span>');
-  return `<div class="crumbs">${trail}</div><div class="page-head"><div><h1>${esc(title)}</h1>${description ? `<p>${description}</p>` : ""}</div><div class="actions">${actions}</div></div>`;
+  const parent = crumbs.length > 2 ? crumbs[crumbs.length - 2] : null;
+  return `<div class="page-head"><div>${parent ? `<a class="back" href="${parent[1]}">← ${esc(parent[0])}</a>` : ""}<h1>${esc(title)}</h1>${description ? `<p>${description}</p>` : ""}</div><div class="actions">${actions}</div></div>`;
 }
 const loading = () => `<div class="container"><div class="empty"><span class="status info"><span class="spinner"></span>Loading…</span></div></div>`;
 const failure = (error) => `<div class="alert bad">${ICON.bad}<div><b>Could not load data from the RootTrace API.</b>${esc(error.message || error)}</div></div>`;
 
-// ---------- incident map ----------
-const MAP_ICON = {
-  application: "M-9 -6h18v12h-18z M-9 -2h18",
-  database: "M-8 -6a8 3 0 1 0 16 0a8 3 0 1 0 -16 0 M-8 -6v12a8 3 0 0 0 16 0v-12 M-8 0a8 3 0 0 0 16 0",
-  vm_guest_os: "M-9 -7h18v11h-18z M-4 8h8 M0 4v4",
-  host_hypervisor: "M-9 -7h18v5h-18z M-9 2h18v5h-18z",
-};
-function incidentMap(payload, report) {
-  const affected = new Set(Array.isArray(payload.affected_layers) ? payload.affected_layers : [payload.layer]);
-  const root = report ? report.root_cause_layer : "";
-  const cells = LAYERS.map(([id, name, detail]) => {
-    const kind = id === root ? "root" : affected.has(id) ? "hit" : "idle";
-    const label = { root: "Started here", hit: "Affected", idle: "No data" }[kind];
-    return `<li class="${kind}"><svg viewBox="-12 -12 24 24" aria-hidden="true"><path d="${MAP_ICON[id]}"/></svg><div><b>${name}</b><span>${detail}</span></div><em>${label}</em></li>`;
-  }).join("");
-  return `<ol class="layers" aria-label="System layers, from the application down to the host">${cells}</ol>`;
-}
-
-// ---------- failure graph (the saved correlation graph with the report's causal chain on top) ----------
+// ---------- failure map (the saved correlation graph with the report's causal chain on top) ----------
 const GRAPH_MAX_EDGES = 30;
 function graphView(graph, report, events) {
   const byId = new Map(events.map((e) => [String(e.payload.event_id), e.payload]));
-  const known = new Map((graph?.nodes || []).map((n) => [n.node_id, n]));
+  const source = graph?.nodes?.length ? graph.nodes : [...byId.values()].map((e) => ({ node_id: `event:${e.event_id}`, event_id: e.event_id, layer: e.layer, timestamp: e.timestamp }));
+  const known = new Map(source.map((n) => [n.node_id, n]));
   const order = (a, b) => String(a.timestamp).localeCompare(String(b.timestamp)) || String(a.event_id).localeCompare(String(b.event_id));
   const nodeOf = new Map([...known.values()].map((n) => [String(n.event_id), n]));
   // Each causal step cites its events; joining them in time order draws the path the report describes.
@@ -367,39 +359,110 @@ function graphView(graph, report, events) {
     cited.slice(1).forEach((node, i) => causal.set(`${cited[i].node_id}|${node.node_id}`, tidy(step.summary)));
   }
   const links = (graph?.edges || []).filter((e) => known.has(e.source_id) && known.has(e.target_id)).sort((a, b) => b.score - a.score);
-  const scores = new Map(links.map((e) => [`${e.source_id}|${e.target_id}`, e.score]));
   const shownLinks = links.slice(0, GRAPH_MAX_EDGES);
   const used = new Set([...causal.keys()].flatMap((key) => key.split("|")).concat(shownLinks.flatMap((e) => [e.source_id, e.target_id])));
   const nodes = (used.size ? [...known.values()].filter((n) => used.has(n.node_id)) : [...known.values()].slice(0, GRAPH_MAX_EDGES)).sort(order);
-  return { nodes, links: shownLinks, totalLinks: links.length, totalNodes: known.size, causal, scores, byId };
+  return { nodes, links: shownLinks, totalNodes: known.size, causal, byId };
 }
-function failureGraph(data, report) {
-  const view = graphView(data.graph?.payload, report, data.events);
-  if (!view.nodes.length) return '<div class="empty"><b>No graph saved</b>This incident has no linked events to draw.</div>';
-  const lanes = LAYERS.map(([id]) => id).filter((id) => view.nodes.some((n) => n.layer === id));
-  const left = 104, gap = 78, laneHeight = 104, top = 62;
-  const width = Math.max(720, left + view.nodes.length * gap), height = top + lanes.length * laneHeight - 30;
-  const at = new Map(view.nodes.map((n, i) => [n.node_id, { x: left + 30 + i * ((width - left - 60) / Math.max(1, view.nodes.length - 1)), y: top + lanes.indexOf(n.layer) * laneHeight, i }]));
-  const inChain = new Set([...view.causal.keys()].flatMap((key) => key.split("|")));
-  const curve = (a, b) => (a.y !== b.y ? `M${a.x} ${a.y}C${(a.x + b.x) / 2} ${a.y} ${(a.x + b.x) / 2} ${b.y} ${b.x} ${b.y}`
-    : `M${a.x} ${a.y}Q${(a.x + b.x) / 2} ${a.y - (Math.abs(a.i - b.i) > 1 ? Math.min(44, 12 * Math.abs(a.i - b.i)) : 0)} ${b.x} ${b.y}`);
-  const score = (value) => `${Math.round(value * 100)}%`;
-  const laneArt = lanes.map((id, i) => `<rect x="0" y="${top + i * laneHeight - 48}" width="${width}" height="92" rx="8" style="fill:var(--head-bg)"/><text x="14" y="${top + i * laneHeight + 5}" font-size="14" font-weight="700" style="fill:var(--ink)">${esc(layerName(id))}</text>`).join("");
-  const weak = view.links.filter((e) => !view.causal.has(`${e.source_id}|${e.target_id}`)).map((e) => `<path d="${curve(at.get(e.source_id), at.get(e.target_id))}" style="fill:none;stroke:var(--idle);stroke-width:${(0.5 + e.score * 1.5).toFixed(1)};opacity:.45"><title>Possible link, score ${score(e.score)}</title></path>`).join("");
-  const strong = [...view.causal].map(([key, summary]) => {
-    const [a, b] = key.split("|").map((id) => at.get(id));
-    const value = view.scores.get(key);
-    return `<path d="${curve(a, b)}" marker-end="url(#cause-arrow)" style="fill:none;stroke:var(--bad);stroke-width:3"><title>${esc(summary)}${value === undefined ? "" : ` (link score ${score(value)})`}</title></path>`;
-  }).join("");
-  const dots = view.nodes.map((n) => {
-    const { x, y, i } = at.get(n.node_id), hot = inChain.has(n.node_id);
-    return `<g><title>${esc(tidy(view.byId.get(String(n.event_id))?.message || n.event_id))}</title><circle cx="${x}" cy="${y}" r="14" style="fill:${hot ? "var(--bad)" : "var(--panel)"};stroke:${hot ? "var(--bad)" : "var(--idle)"};stroke-width:2"/><text x="${x}" y="${y + 4.5}" text-anchor="middle" font-size="12" font-weight="700" style="fill:${hot ? "var(--panel)" : "var(--ink)"}">${i + 1}</text><text x="${x}" y="${y + 32}" text-anchor="middle" font-size="11" style="fill:var(--muted)">${esc(new Date(n.timestamp).toISOString().slice(11, 19))}</text></g>`;
-  }).join("");
-  const rows = view.nodes.map((n, i) => `<tr><td class="mono">${i + 1}</td><td class="nowrap">${esc(layerName(n.layer))}</td><td>${esc(tidy(view.byId.get(String(n.event_id))?.message || n.event_id))}</td><td class="nowrap">${inChain.has(n.node_id) ? '<span class="badge red">Yes</span>' : "—"}</td></tr>`).join("");
-  const hidden = [view.links.length < view.totalLinks ? `the strongest ${view.links.length} of ${view.totalLinks} links` : "", view.nodes.length < view.totalNodes ? `${view.nodes.length} of ${view.totalNodes} events` : ""].filter(Boolean).join(" and ");
-  return `<p class="muted" style="margin-top:0">Read from left to right, in time order. ${view.causal.size ? "The red path is how the report says the failure spread." : "The report has no causal path to highlight."} Grey lines only show that events may be related, not that one caused the other.${hidden ? ` Showing ${hidden}.` : ""}</p>
-    <div class="table-wrap" tabindex="0" role="region" aria-label="Failure graph, scrolls sideways"><svg viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-label="Failure graph of ${plural(view.nodes.length, "event")}; the table below lists them"><defs><marker id="cause-arrow" viewBox="0 0 10 10" refX="17" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto"><path d="M0 0 10 5 0 10z" style="fill:var(--bad)"/></marker></defs>${laneArt}${weak}${strong}${dots}</svg></div>
-    <div class="table-wrap" style="border:1px solid var(--line);border-radius:8px;margin-top:16px"><table><thead><tr><th>No.</th><th>Layer</th><th>What happened</th><th>On the red path</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+const PLAY = '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2.5v11l9-5.5z"/></svg>';
+const PAUSE = '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2.5h3v11H4zM9 2.5h3v11H9z"/></svg>';
+const failureMap = () => `<section class="map" aria-label="Failure map">
+    <div class="map-canvas" role="region" aria-label="Events by layer, in time order" tabindex="0"></div>
+    <div class="map-controls"><button type="button" class="btn play">${PLAY}<span>Play the failure</span></button><input type="range" min="1" step="1" aria-label="Move through the failure"><output></output></div>
+    <div class="map-readout" aria-live="polite"></div></section>`;
+let stopPlayback = () => {};
+function mountFailureMap(root, { payload, report, data, onSelect = () => {} }) {
+  stopPlayback();
+  const { nodes, links, totalNodes, causal, byId } = graphView(data.graph?.payload, report, data.events);
+  const canvas = root.querySelector(".map-canvas"), button = root.querySelector(".play"), range = root.querySelector("input"), clock = root.querySelector("output"), readout = root.querySelector(".map-readout");
+  if (!nodes.length) {
+    canvas.innerHTML = '<div class="empty"><b>Nothing to map</b>This incident has no saved events.</div>';
+    root.querySelector(".map-controls").hidden = true;
+    return () => {};
+  }
+  const hot = new Set([...causal.keys()].flatMap((key) => key.split("|")));
+  const affected = new Set([...(payload.affected_layers || []), ...nodes.map((n) => n.layer)]);
+  const seconds = (node) => new Date(node.timestamp).toISOString().slice(11, 19);
+  const message = (node) => tidy(byId.get(String(node.event_id))?.message || node.event_id);
+  const index = new Map(nodes.map((n, i) => [n.node_id, i]));
+  let cursor = nodes.length, selected = Math.max(0, nodes.findIndex((n) => hot.has(n.node_id))), timer = null, width = 0;
+  range.max = nodes.length;
+
+  const draw = (animate = false) => {
+    const phone = canvas.clientWidth < 560, left = phone ? 92 : 148, right = 40;
+    // Whole pixels, rounded down: a fraction too wide would show a scrollbar.
+    width = Math.max(Math.floor(canvas.getBoundingClientRect().width), left + right + nodes.length * (phone ? 34 : 40));
+    let y = 0;
+    const lanes = LAYERS.map(([id, name, detail]) => {
+      const kind = id === report?.root_cause_layer ? "root" : affected.has(id) ? "hit" : "idle";
+      const lane = { id, name, detail, kind, y, h: kind === "idle" ? 38 : 88 };
+      y += lane.h + 3;
+      return lane;
+    });
+    const height = y + 26, laneOf = Object.fromEntries(lanes.map((l) => [l.id, l]));
+    const step = (width - left - right) / Math.max(1, nodes.length - 1);
+    const at = nodes.map((n, i) => ({ x: left + 16 + i * ((width - left - right - 16) / Math.max(1, nodes.length - 1)), y: (laneOf[n.layer] || lanes[0]).y + (laneOf[n.layer] || lanes[0]).h / 2 }));
+    const curve = (i, j) => {
+      const a = at[i], b = at[j], mid = (a.x + b.x) / 2;
+      return a.y === b.y ? `M${a.x} ${a.y}Q${mid} ${a.y - (Math.abs(j - i) > 1 ? 34 : 0)} ${b.x} ${b.y}` : `M${a.x} ${a.y}C${mid} ${a.y} ${mid} ${b.y} ${b.x} ${b.y}`;
+    };
+    const laneArt = lanes.map((l) => `<g class="lane ${l.kind}"><rect x="0" y="${l.y}" width="${width}" height="${l.h}"/>
+        <text class="lane-name" x="16" y="${l.y + (l.kind === "idle" ? 24 : 38)}">${l.name}</text>${l.kind === "idle" ? `<text class="lane-state" x="${left}" y="${l.y + 24}">No data in this incident</text>` : `<text class="lane-state" x="16" y="${l.y + 57}">${l.kind === "root" ? "Started here" : "Affected"}</text>`}</g>`).join("");
+    const pick = nodes[selected].node_id;
+    const weak = links.filter((e) => !causal.has(`${e.source_id}|${e.target_id}`) && (e.source_id === pick || e.target_id === pick))
+      .map((e) => [index.get(e.source_id), index.get(e.target_id)]).filter(([i, j]) => Math.max(i, j) < cursor).map(([i, j]) => `<path class="weak" d="${curve(i, j)}"/>`).join("");
+    const strong = [...causal].map(([key, summary]) => {
+      const [i, j] = key.split("|").map((id) => index.get(id));
+      if (Math.max(i, j) >= cursor) return "";
+      return `<path class="cause${animate && Math.max(i, j) === cursor - 1 ? " new" : ""}" pathLength="1" d="${curve(i, j)}"><title>${esc(summary)}</title></path>`;
+    }).join("");
+    const every = Math.max(1, Math.ceil(64 / step));
+    const dots = nodes.map((n, i) => `<g class="node${hot.has(n.node_id) ? " hot" : ""}${i === selected ? " selected" : ""}${i >= cursor ? " later" : ""}" data-node="${i}" role="button" tabindex="0" aria-pressed="${i === selected}" aria-label="${esc(`${seconds(n)}, ${layerName(n.layer)}: ${message(n)}`)}">
+        <circle class="hit-area" cx="${at[i].x}" cy="${at[i].y}" r="18"/><circle class="ring" cx="${at[i].x}" cy="${at[i].y}" r="14"/><circle class="dot" cx="${at[i].x}" cy="${at[i].y}" r="${hot.has(n.node_id) ? 8 : 6}"/>
+        ${i % every === 0 ? `<text x="${at[i].x}" y="${height - 8}" text-anchor="middle">${seconds(n)}</text>` : ""}</g>`).join("");
+    const head = cursor < nodes.length ? `<line class="playhead" x1="${at[cursor - 1].x}" x2="${at[cursor - 1].x}" y1="0" y2="${height - 24}"/>` : "";
+    canvas.innerHTML = `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${laneArt}${head}${weak}${strong}${dots}</svg>`;
+    const node = nodes[selected], event = byId.get(String(node.event_id)) || {};
+    range.value = cursor;
+    range.setAttribute("aria-valuetext", seconds(nodes[cursor - 1]));
+    clock.textContent = `${cursor} of ${nodes.length}${nodes.length < totalNodes ? ` (${totalNodes} saved)` : ""}`;
+    readout.innerHTML = `<time>${seconds(node)}</time><b>${esc(layerName(node.layer))}</b><code>${esc(message(node))}</code>${event.severity === "error" || event.severity === "critical" ? `<span class="badge red">${esc(titleCase(event.severity))}</span>` : ""}`;
+  };
+  const stop = () => { clearInterval(timer); timer = null; button.innerHTML = `${PLAY}<span>Play the failure</span>`; };
+  const select = (i, notify = true) => { selected = i; draw(); if (notify) onSelect(String(nodes[i].event_id)); };
+  stopPlayback = () => { clearInterval(timer); timer = null; };
+  button.addEventListener("click", () => {
+    if (timer) return stop();
+    if (cursor >= nodes.length) cursor = 0;
+    const tick = () => {
+      if (!root.isConnected) return stopPlayback();
+      cursor += 1;
+      selected = cursor - 1;
+      draw(true);
+      onSelect(String(nodes[selected].event_id));
+      if (cursor >= nodes.length) stop();
+    };
+    button.innerHTML = `${PAUSE}<span>Pause</span>`;
+    timer = setInterval(tick, 900);
+    tick();
+  });
+  range.addEventListener("input", () => { stop(); cursor = Number(range.value); select(cursor - 1); });
+  const choose = (event) => {
+    const target = event.target.closest("[data-node]");
+    if (!target || (event.type === "keydown" && event.key !== "Enter" && event.key !== " ")) return;
+    event.preventDefault();
+    stop();
+    const i = Number(target.dataset.node);
+    if (i >= cursor) cursor = i + 1;
+    select(i);
+    canvas.querySelector(`[data-node="${i}"]`).focus({ preventScroll: true });
+  };
+  canvas.addEventListener("click", choose);
+  canvas.addEventListener("keydown", choose);
+  draw();
+  let seen = canvas.clientWidth;
+  new ResizeObserver(() => { if (root.isConnected && canvas.clientWidth !== seen) { seen = canvas.clientWidth; draw(); } }).observe(canvas);
+  return (eventId) => { const i = nodes.findIndex((n) => String(n.event_id) === eventId); if (i >= 0) { stop(); if (i >= cursor) cursor = i + 1; select(i, false); } };
 }
 
 // ---------- agent walkthrough (built only from saved run data) ----------
@@ -509,29 +572,26 @@ function incidentTable(items, { limit } = {}) {
 }
 
 async function renderDashboard() {
-  app.innerHTML = pageHead([["RootTrace", "#/"], ["Dashboard"]], "Dashboard", "Incidents RootTrace has analyzed and the latest root cause it found.",
-    `${EXAMPLE_LINK}<a class="btn" href="#/analyze">Run analysis</a>`) + loading();
+  const head = pageHead([["Dashboard"]], "Dashboard", "", `${EXAMPLE_LINK}<a class="btn primary" href="#/analyze">Run analysis</a>`);
+  app.innerHTML = head + loading();
   const items = await allIncidents(true);
   const found = items.filter((i) => i.payload.analysis_outcome === "rca_reported");
   const failed = items.filter((i) => i.payload.analysis_outcome === "rca_failed");
-  const metric = (label, value, hint, small = false) => `<div class="metric"><div class="label">${label}</div><div class="value${small ? " small" : ""}">${value}</div><div class="hint">${hint}</div></div>`;
-  let spotlight = "";
-  if (found.length) {
-    const latest = found[0];
-    const data = scoped(latest, await jobArtifacts(latest.job_id));
-    const report = data.report ? data.report.payload : null;
-    if (report) {
-      const fixes = (report.remediations || []).slice(0, 3).map((f) => `<li><span class="badge blue">${esc(titleCase(f.kind))}</span> ${esc(tidy(f.action))}</li>`).join("");
-      spotlight = container("Latest root cause",
-        `${incidentMap(latest.payload, report)}<div class="root"><div class="k">Probable root cause · confidence ${esc(confidence(report.confidence))}</div><p>${esc(tidy(report.probable_root_cause))}</p></div>
-         ${fixes ? `<h3 style="margin:20px 0 8px">Top suggested fixes</h3><ul class="plain">${fixes}</ul>` : ""}`,
-        { description: `${esc(when(latest.payload.timestamp))} UTC`, actions: `<a class="btn primary" href="#/incidents/${esc(latest.artifact_id)}">See the full analysis</a>` });
-    }
-  }
-  app.innerHTML = pageHead([["RootTrace", "#/"], ["Dashboard"]], "Dashboard", "Incidents RootTrace has analyzed and the latest root cause it found.",
-    `${EXAMPLE_LINK}<a class="btn" href="#/analyze">Run analysis</a>`) +
-    `<div class="metrics">${metric("Incidents", items.length, "All analyzed incidents")}${metric("Root cause found", found.length, "With an evidence-backed report")}${metric("Analysis failed", failed.length, "Retry from Run analysis")}${metric("Latest incident", items.length ? when(items[0].payload.timestamp) : "None", "UTC", true)}</div>` +
-    spotlight + container("Recent incidents", incidentTable(items, { limit: 8 }), { counter: items.length, flush: true, actions: '<a class="btn" href="#/incidents">View all</a>' });
+  // With nothing analyzed yet, the saved example fills the spotlight and says so.
+  const example = found.length ? null : await loadExample();
+  const latest = example ? example.incident : found[0];
+  const data = scoped(latest, example ? example.artifacts : await jobArtifacts(latest.job_id));
+  const report = data.report?.payload;
+  const spotlight = report ? `<section class="spotlight"><div class="spotlight-head"><div><div class="k">${example ? "Saved example, not a live analysis" : `Latest root cause · ${esc(when(latest.payload.timestamp))} UTC`}</div>
+      <p>${esc(tidy(report.probable_root_cause))}</p></div><a class="btn" href="#/incidents/${example ? "example" : esc(latest.artifact_id)}">Investigate</a></div>${failureMap()}</section>` : "";
+  const starts = [...LAYERS.map(([id, name]) => [id, name]), ["cross_layer", "Cross-layer"]].map(([id, name]) => [name, found.filter((i) => i.payload.layer === id).length]).filter(([name, n]) => n || name !== "Cross-layer");
+  const most = Math.max(1, ...starts.map(([, n]) => n));
+  const number = (value, label) => `<div><b>${value}</b><span>${label}</span></div>`;
+  app.innerHTML = head + `<div class="overview">${spotlight}
+    <aside class="pulse"><div class="numbers">${number(items.length, "incidents")}${number(found.length, "root causes found")}${number(failed.length, "failed analyses")}</div>
+      <h2>Where failures started</h2><ul class="bars">${starts.map(([name, n]) => `<li><span>${name}</span><i><u style="width:${(n / most) * 100}%"></u></i><b>${n}</b></li>`).join("")}</ul></aside></div>` +
+    container("Recent incidents", incidentTable(items, { limit: 8 }), { flush: true, actions: '<a class="btn" href="#/incidents">View all</a>' });
+  if (report) mountFailureMap(app.querySelector(".map"), { payload: latest.payload, report, data });
 }
 
 async function renderIncidents() {
@@ -607,6 +667,7 @@ async function renderIncident(id) {
         <div class="root" data-hypothesis="root">
           <div class="hypothesis-head"><div class="k">Probable root cause (hypothesis)</div><span data-review-badge>${reviewBadgeHtml(rootDecision)}</span></div>
           <p>${esc(tidy(report.probable_root_cause))}</p>
+          <div class="meter"><i><u style="width:${Math.round(clamp01(report.confidence?.score) * 100)}%"></u></i><span>Confidence: ${esc(confidence(report.confidence))}</span></div>
           <div class="review-actions" role="group" aria-label="Review probable root cause">${reviewButtonsHtml("root", rootDecision, "probable root cause")}</div>
         </div>
         ${renderFixes()}
@@ -703,30 +764,43 @@ async function renderIncident(id) {
     </div>`;
   };
 
-  const tabs = [["cause", "Root cause and fixes"], ["graph", "Failure graph"], ["agents", "How the agents worked"], ["timeline", "Timeline"], ["evidence", `Evidence (${data.events.length})`], ["findings", `Findings (${data.findings.length})`]];
+  const tabs = [["evidence", `Log lines (${data.events.length})`], ["agents", "How the agents worked"], ["findings", `Findings (${data.findings.length})`], ["timeline", "Timeline"], ["details", "Details and score"]];
 
   const panels = {
     cause: renderCausePanel,
-    graph: () => failureGraph(data, report),
+    details: () => `${container("Severity & Business Impact", `<div class="kv">${impactKv}</div>`, { description: esc(impact.sentence) })}${container("Details", `<div class="kv">${kv}</div>`)}${investigationEvaluation(incident, data, report)}`,
     agents: () => walkthrough(incident, data),
     timeline: () => ((report?.timeline || p.timeline || []).length
       ? `<div class="table-wrap" style="border:1px solid var(--line);border-radius:8px"><table><thead><tr><th>Time (UTC)</th><th>What happened</th></tr></thead><tbody>${[...(report?.timeline || p.timeline)].sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp))).map((t) => `<tr><td class="mono nowrap">${when(t.timestamp, false)}</td><td>${esc(tidy(t.summary))}</td></tr>`).join("")}</tbody></table></div>`
       : '<div class="empty"><b>No timeline saved</b></div>'),
-    evidence: () => (data.events.length ? `<p class="muted" style="margin-top:0">The exact log lines and metrics behind this incident. Click a row to see the raw record.</p><div class="table-wrap" style="border:1px solid var(--line);border-radius:8px"><table><thead><tr><th>Time (UTC)</th><th>Layer</th><th>Severity</th><th>Message</th></tr></thead><tbody>${data.events.map((e) => `<tr><td class="mono nowrap">${when(e.payload.timestamp, false)}</td><td class="nowrap">${esc(layerName(e.payload.layer))}</td><td class="nowrap">${esc(titleCase(e.payload.severity))}</td><td><details class="row-details"><summary>${esc(e.payload.message || e.payload.event_id)}</summary><pre class="json">${esc(JSON.stringify(e.payload, null, 2))}</pre></details></td></tr>`).join("")}</tbody></table></div>` : '<div class="empty"><b>No evidence saved</b></div>'),
+    evidence: () => (data.events.length ? `<div class="table-wrap log-lines"><table><thead><tr><th>Time (UTC)</th><th>Layer</th><th>Severity</th><th>Message</th></tr></thead><tbody>${data.events.map((e) => `<tr data-event="${esc(e.payload.event_id)}" class="${esc(e.payload.severity)}"><td class="mono nowrap">${esc(new Date(e.payload.timestamp).toISOString().slice(11, 19))}</td><td class="nowrap">${esc(layerName(e.payload.layer))}</td><td class="nowrap">${esc(titleCase(e.payload.severity))}</td><td><details class="row-details"><summary>${esc(e.payload.message || e.payload.event_id)}</summary><pre class="json">${esc(JSON.stringify(e.payload, null, 2))}</pre></details></td></tr>`).join("")}</tbody></table></div>` : '<div class="empty"><b>No evidence saved</b></div>'),
     findings: () => (data.findings.length ? `<div class="stack">${data.findings.map((f) => { const d = f.payload.finding || {}; return `<div class="container" style="margin:0"><div class="container-head"><div><h2 style="font-size:16px">${esc(f.payload.specialist)} · ${esc(layerName(f.payload.layer))}: ${esc(titleCase(d.error_type || "finding"))}</h2><p>Confidence ${esc(confidence(d.confidence))}</p></div>${status(f.payload.severity === "critical" || f.payload.severity === "error" ? "bad" : "warn", titleCase(f.payload.severity || ""))}</div><div class="container-body"><ul class="plain">${(d.observations || []).map((o) => `<li>${esc(tidy(o.statement))}</li>`).join("")}</ul>${(d.symptoms || []).length ? `<p class="muted" style="margin:8px 0 0">Symptoms: ${esc(d.symptoms.map((x) => tidy(x?.statement ?? x)).join(", "))}</p>` : ""}</div></div>`; }).join("")}</div>` : '<div class="empty"><b>No specialist findings saved</b></div>'),
   };
   const facts = [
     outcomeStatus(p.analysis_outcome),
-    ...(report ? [`Confidence: ${esc(confidence(report.confidence))}`] : []),
     `${when(win.start || p.timestamp)}${win.end ? ` to ${when(win.end, false)}` : ""} UTC`,
     esc(impact.sentence.replace(/\.$/, "")),
   ].map((fact) => `<span>${fact}</span>`).join("");
   app.innerHTML = pageHead([["RootTrace", "#/"], ["Incidents", "#/incidents"], [title]], title, `<span class="facts">${facts}</span>`, `${download}${example ? "" : replay}`) +
     (example ? `<div class="alert info">${ICON.info}<div><b>Saved example, not a live analysis</b>A real RootTrace result for the made-up sample incident, saved on ${esc(when(example.analyzed_at))} UTC. No AI is running now.</div></div>` : "") +
-    incidentMap(p, report) +
-    `<section class="container"><div class="tabs" role="tablist">${tabs.map(([key, label], i) => `<button role="tab" data-tab="${key}" aria-selected="${i === 0}">${esc(label)}</button>`).join("")}</div><div class="tab-panel" id="panel">${panels.cause()}</div></section>` +
-    `<div class="grid cols-2 facts-grid">${container("Details", `<div class="kv">${kv}</div>`)}${container("Severity & Business Impact", `<div class="kv">${impactKv}</div>`, { description: esc(impact.sentence) })}</div>` +
-    investigationEvaluation(incident, data, report);
+    `<div class="workspace"><div class="trace">${failureMap()}
+      <section class="data"><div class="tabs" role="tablist">${tabs.map(([key, label], i) => `<button role="tab" data-tab="${key}" aria-selected="${i === 0}">${esc(label)}</button>`).join("")}</div><div class="tab-panel" id="data-panel">${panels[tabs[0][0]]()}</div></section></div>
+      <aside class="cause" id="panel" aria-label="Root cause and fixes">${panels.cause()}</aside></div>`;
+  const dataPanel = document.getElementById("data-panel");
+  let current = null;
+  const markLine = (eventId, scroll = true) => {
+    current = eventId;
+    dataPanel.querySelectorAll("tr[data-event]").forEach((row) => {
+      const match = row.dataset.event === eventId;
+      row.classList.toggle("selected", match);
+      if (match && scroll) row.scrollIntoView({ block: "nearest" });
+    });
+  };
+  const showOnMap = mountFailureMap(app.querySelector(".map"), { payload: p, report, data, onSelect: markLine });
+  dataPanel.addEventListener("click", (event) => {
+    const row = event.target.closest("tr[data-event]");
+    if (row && !event.target.closest("pre")) { markLine(row.dataset.event, false); showOnMap(row.dataset.event); }
+  });
   const panel = document.getElementById("panel");
   panel.addEventListener("click", (event) => {
     const button = event.target.closest("button[data-review-key]");
@@ -778,7 +852,8 @@ async function renderIncident(id) {
   });
   app.querySelectorAll("[data-tab]").forEach((button) => button.addEventListener("click", () => {
     app.querySelectorAll("[data-tab]").forEach((b) => b.setAttribute("aria-selected", String(b === button)));
-    panel.innerHTML = panels[button.dataset.tab]();
+    dataPanel.innerHTML = panels[button.dataset.tab]();
+    if (current) markLine(current, false);
   }));
 
   app.querySelectorAll("[data-download]").forEach((button) => button.addEventListener("click", () => {
@@ -906,6 +981,7 @@ function renderHow() {
 // ---------- router ----------
 async function route() {
   clearInterval(state.poller);
+  stopPlayback();
   const hash = location.hash || "#/";
   const [, section, id] = hash.split("/");
   document.querySelectorAll("[data-nav]").forEach((link) => link.classList.toggle("active", link.dataset.nav === (section || "dashboard")));
@@ -920,6 +996,8 @@ async function route() {
     app.innerHTML = failure(error);
   }
   updateCriticalAlert();
+  drawRecent();
+  document.getElementById("stage").scrollTop = 0;
   app.focus({ preventScroll: true });
 }
 app.addEventListener("click", (event) => {
