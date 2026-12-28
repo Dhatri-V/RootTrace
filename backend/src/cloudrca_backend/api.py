@@ -16,7 +16,7 @@ from uuid import uuid4
 
 import structlog
 import uvicorn
-from fastapi import BackgroundTasks, Body, FastAPI, File, Header, HTTPException, Response, UploadFile
+from fastapi import BackgroundTasks, Body, FastAPI, File, Header, HTTPException, Request, Response, UploadFile
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
@@ -39,6 +39,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.pool import NullPool
+from starlette.middleware.base import RequestResponseEndpoint
 
 from .blob_store import BlobStore, blob_store_from_env
 from .job_queue import JobQueue
@@ -461,6 +462,14 @@ def create_app(
     @app.get("/", include_in_schema=False)
     def home() -> RedirectResponse:
         return RedirectResponse("/ui/")
+
+    @app.middleware("http")
+    async def always_check_for_a_newer_console(request: Request, call_next: RequestResponseEndpoint) -> Response:
+        response = await call_next(request)
+        if request.url.path.startswith("/ui"):
+            # Without this, browsers keep showing an old console after an update.
+            response.headers["Cache-Control"] = "no-cache"
+        return response
 
     app.mount("/ui", StaticFiles(directory=WEB_DIR, html=True), name="ui")
 
