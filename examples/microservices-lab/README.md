@@ -82,6 +82,34 @@ Install the pinned test dependency and run the lab tests from this directory:
 .\.venv\Scripts\python.exe -m pytest tests
 ```
 
+## Deploy, record and roll back
+
+`scripts/deploy.py` runs a **commit** of the shop, not your unsaved files. It uses the current Python environment and works without AWS.
+
+```bash
+python scripts/deploy.py deploy            # run the latest commit (or name one: deploy <commit>)
+python scripts/deploy.py rollback          # return to the previous working version
+python scripts/deploy.py history           # print every change record
+python scripts/deploy.py stop              # stop the shop and keep its data
+```
+
+Add `--port-offset 100` before the command to run beside another copy of the shop. Everything is kept in `.deploy/`, which Git ignores. Only the code is replaced, so saved orders survive a deployment and a rollback. A rollback does not undo changes to the database structure.
+
+Each deployment and rollback prints one JSON change record and adds it to `.deploy/changes.jsonl`:
+
+| Field | Meaning |
+|---|---|
+| `service` | Always `microservices-lab` |
+| `services_changed` | Which of `gateway`, `orders` and `inventory` the change affects |
+| `version`, `commit`, `previous_commit` | What is running now, and what ran before |
+| `author`, `summary`, `files_changed` | Who changed what |
+| `deployed_at` | UTC time when the switch started |
+| `action` | `deploy` or `rollback` |
+| `restored_version`, `rolled_back_version` | Only on a rollback |
+| `healthy` | Whether all three services started. It does not prove that orders work |
+
+The command exits with 0 when the services start and 1 otherwise. A rollback never returns to a version that failed to start or was already rolled back.
+
 ## Safe local fault injection
 
 The standard-library scripts in `scripts\faults\` are dry-run by default. They accept
