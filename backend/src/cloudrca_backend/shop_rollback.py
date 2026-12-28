@@ -190,8 +190,9 @@ def carry_out(
         if not changed:
             return "blocked", {**detail, "message": f"{message} Nothing was changed."}
         return "not_recovered", {**detail, "message": f"{message} Check the shop now."}
-    if restored.get("rolled_back_version") != approved_version:
-        return "not_recovered", {**detail, "message": "A different version was rolled back. An engineer must check the shop."}
+    # Compared by commit: the same commit deployed again is still the code the engineer approved undoing.
+    if restored.get("previous_commit") != history[-1]["commit"]:
+        return "not_recovered", {**detail, "message": "A different commit was rolled back. An engineer must check the shop."}
     if restored["healthy"] and all(code == 201 for code in after):
         return "recovered", {**detail, "message": "The rollback worked and every test order was saved."}
     return "not_recovered", {**detail, "message": "The rollback ran, but test orders still fail. An engineer must check the shop."}

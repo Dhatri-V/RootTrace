@@ -933,6 +933,7 @@ def create_app(
                 else:
                     logger.info("shop_rollback_finished", state=state)
                     return
+            logger.critical("shop_rollback_result_lost", incident_key=key, state=state)
 
         tasks.add_task(run)
         return cast(Rollback, repository.rollback(key))

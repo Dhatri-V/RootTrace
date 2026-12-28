@@ -17,6 +17,7 @@ from cloudrca_backend.api import create_app
 from cloudrca_backend.shop_rollback import Shop, load_shop, plan
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import OperationalError
+from structlog.testing import capture_logs
 
 TOOL = """
 import json, sys
@@ -31,7 +32,7 @@ elif sys.argv[1:] == ["rollback", history[-1]["commit"]]:
     if mode == "crash": sys.exit("Another deployment is running. password=hunter2secret")
     if mode == "fixes": (here / "broken").unlink()
     print(json.dumps({**history[-1], "version": "v3", "commit": "a" * 40, "action": "rollback", "restored_version": "v1",
-                      "rolled_back_version": "v9" if mode == "other" else "v2", "healthy": True}))
+                      "previous_commit": "c" * 40 if mode == "other" else history[-1]["commit"], "healthy": True}))
 else: sys.exit("unexpected")
 """
 
@@ -140,7 +141,7 @@ def test_approval_rolls_back_once_and_proves_recovery(tmp_path: Path, shop: tupl
 
 
 @pytest.mark.parametrize(("mode", "message"), [
-    ("nothing", "test orders still fail"), ("crash", "Another deployment is running"), ("other", "different version"),
+    ("nothing", "test orders still fail"), ("crash", "Another deployment is running"), ("other", "different commit"),
 ])
 def test_a_failed_recovery_is_reported_and_not_repeated(tmp_path: Path, shop: tuple[Path, Shop], mode: str, message: str) -> None:
     folder, target = shop
@@ -242,6 +243,23 @@ def test_a_busy_database_does_not_lose_the_result(
     path = f"/api/v1/incidents/{incident(client, [failure(11)])}/rollback"
     approve(client, path)
     assert client.get(path).json()["state"] == "recovered"
+
+
+def test_a_result_that_can_never_be_saved_is_logged_and_shown_as_unknown(
+    tmp_path: Path, shop: tuple[Path, Shop], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*_args: Any) -> None:
+        raise OperationalError("update", {}, Exception("disk is full"))
+
+    monkeypatch.setattr(api.JobRepository, "finish_rollback", broken)
+    monkeypatch.setattr(api.time, "sleep", lambda _seconds: None)
+    client = TestClient(create_app(tmp_path / "jobs.sqlite3", shop=shop[1]))
+    path = f"/api/v1/incidents/{incident(client, [failure(11)])}/rollback"
+    with capture_logs() as logs:
+        approve(client, path)
+    assert [item["event"] for item in logs if "rollback" in item["event"]] == ["shop_rollback_not_saved"] * 4 + ["shop_rollback_result_lost"]
+    monkeypatch.setattr(api, "ROLLBACK_LIMIT", timedelta(0))
+    assert client.get(path).json()["state"] == "unknown"
 
 
 @pytest.mark.parametrize("wrong", [{"services_changed": None}, {"deployed_at": None}, {"deployed_at": "soon"}, {"commit": "--help"}])
