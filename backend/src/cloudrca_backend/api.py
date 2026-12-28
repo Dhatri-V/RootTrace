@@ -11,7 +11,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 import structlog
@@ -45,9 +45,11 @@ from starlette.middleware.base import RequestResponseEndpoint
 from .blob_store import BlobStore, blob_store_from_env
 from .job_queue import JobQueue
 from .live_intake import MAX_BATCH_BYTES, MAX_BATCH_RECORDS, LiveIntake, app_for_key, load_intake_keys, utc_now
+from .similar_incidents import compare, could_match
 
 logger = structlog.get_logger(__name__)
 SCHEMA_VERSION = 2
+SIMILAR_CANDIDATES, SIMILAR_LIMIT = 50, 3
 
 
 class JobStatus(str, enum.Enum):
@@ -120,6 +122,16 @@ class Dataset(BaseModel):
     filename: str
     sha256: str
     validation: dict[str, object]
+
+
+class SimilarIncident(BaseModel):
+    artifact_id: str
+    summary: str
+    timestamp: str
+    score: float
+    layers: tuple[str, ...]
+    components: tuple[str, ...]
+    signals: tuple[str, ...]
 
 
 class Page(BaseModel):
@@ -633,6 +645,33 @@ def create_app(
         if incident is None:
             raise HTTPException(status_code=404, detail="incident not found")
         return incident
+
+    @app.get("/api/v1/incidents/{incident_id}/similar", response_model=tuple[SimilarIncident, ...])
+    def similar_incidents(incident_id: str) -> tuple[SimilarIncident, ...]:
+        """Earlier explained incidents with the same layer, component and errors, best match first."""
+        current = incident_detail(incident_id)
+
+        def events(incident: Artifact) -> list[dict[str, object]]:
+            ids = set(cast(list[str], incident.payload.get("event_ids") or []))
+            return [item.payload for item in repository.artifacts(incident.job_id) if item.kind is ArtifactKind.EVENT and item.payload.get("event_id") in ids]
+
+        earlier = [
+            item for item in repository.query_artifacts(ArtifactKind.INCIDENT, 0, -1)[0]
+            if item.payload.get("analysis_outcome") == "rca_reported" and could_match(current.payload, item.payload)
+        ]
+        earlier.sort(key=lambda item: str(item.payload.get("timestamp")), reverse=True)
+        matches: dict[str, SimilarIncident] = {}
+        current_events = events(current) if earlier else []
+        # shortcut: compares the 50 newest candidates per request; store the error signals once histories grow beyond that.
+        for item in earlier[:SIMILAR_CANDIDATES]:
+            match = compare(current.payload, current_events, item.payload, events(item))
+            # The same logs analyzed again are one earlier incident, not several.
+            if match and str(item.payload["incident_id"]) not in matches:
+                matches[str(item.payload["incident_id"])] = SimilarIncident(
+                    artifact_id=item.artifact_id, summary=str(item.payload.get("summary", "")), timestamp=str(item.payload["timestamp"]),
+                    score=match.score, layers=match.layers, components=match.components, signals=match.signals,
+                )
+        return tuple(sorted(matches.values(), key=lambda item: -item.score)[:SIMILAR_LIMIT])
 
     @app.get("/api/v1/findings", response_model=Page)
     def list_findings(offset: int = 0, limit: int = 50) -> Page:

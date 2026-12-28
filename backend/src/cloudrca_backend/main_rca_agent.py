@@ -364,6 +364,8 @@ def build_main_rca_prompt(request: MainRcaRequest, prompt_version: str) -> str:
         "evidence that one component caused another's failure; evidence_count gives the full support when only some IDs are listed. "
         "topology.unavailable lists relationships that cannot be observed.",
         *REASONING_RULES,
+        *(("knowledge holds general reference notes, not facts about this incident. Use them as hints and never cite them as evidence.",)
+          if request.knowledge else ()),
         "Every evidence reference must use an ID from INPUT. Disclose partial specialist execution in uncertainty.",
         "When the incident spans more than one layer, alternative_hypotheses and uncertainty are required.",
         "Return exactly one JSON object validating against RCA_REPORT_SCHEMA.",
@@ -374,7 +376,6 @@ def build_main_rca_prompt(request: MainRcaRequest, prompt_version: str) -> str:
 
 def _allowed_ids(request: MainRcaRequest) -> set[str]:
     allowed = {item.reference_id for item in request.incident.source_events}
-    allowed.update(item.chunk.chunk_id for item in request.knowledge)
     allowed.update(item.finding_id for item in request.incident.findings)
     allowed.update(item.relationship_id for item in request.topology.relationships)
     for edge in request.graph.edges:

@@ -625,6 +625,24 @@ async function loadExample() {
   return response.json();
 }
 
+function approvedFixes(incidentId) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(`roottrace-fixes-${incidentId}`) || "{}");
+    // Each key holds the fix as [kind, layer, action, rationale], followed by a counter.
+    return Object.keys(saved).filter((key) => saved[key] === "approved").map((key) => String(JSON.parse(decodeURIComponent(key.replace(/-\d+$/, "")))[2]));
+  } catch {
+    return [];
+  }
+}
+function renderSimilar(matches) {
+  if (!matches.length) return "";
+  return `<div class="similar"><h3>Seen before</h3><p class="muted">Earlier incidents with the same errors. Use them as a hint, not as proof.</p><ul class="plain">${matches.map((m) => {
+    const approved = approvedFixes(m.artifact_id);
+    return `<li><a href="#/incidents/${encodeURIComponent(m.artifact_id)}">${esc(tidy(m.summary))}</a>
+      <div class="muted">${when(m.timestamp)} UTC. Same component: ${esc(m.components.join(", "))}. ${esc(plural(m.signals.length, "matching error"))}, such as “${esc(tidy(m.signals[0]))}”.</div>
+      <div>${approved.length ? `<b>Approved fix:</b> ${esc(tidy(approved.join(" ")))}` : '<span class="muted">No fix was approved in this browser.</span>'}</div></li>`;
+  }).join("")}</ul></div>`;
+}
 async function renderIncident(id) {
   app.innerHTML = pageHead([["RootTrace", "#/"], ["Incidents", "#/incidents"], ["Incident"]], "Incident") + loading();
   const example = id === "example" ? await loadExample() : null;
@@ -657,6 +675,7 @@ async function renderIncident(id) {
   const reviewId = incident.artifact_id || p.incident_id || id;
   const review = loadReview(reviewId);
   const alternatives = report?.alternative_hypotheses || [];
+  let similarHtml = "";
   const renderCausePanel = () => {
     if (!report) {
       return `<div class="alert info">${ICON.info}<div><b>No root cause report for this incident.</b>${esc(tidy(p.uncertainty || "The analysis did not produce a report."))}</div></div>`;
@@ -671,6 +690,7 @@ async function renderIncident(id) {
           <div class="review-actions" role="group" aria-label="Review probable root cause">${reviewButtonsHtml("root", rootDecision, "probable root cause")}</div>
         </div>
         ${renderFixes()}
+        ${similarHtml}
         <div class="grid cols-2"><div><h3>How it happened</h3><ol class="chain">${(report.causal_chain || []).map((e) => `<li>${esc(tidy(e.summary))}</li>`).join("")}</ol></div>
         <div class="stack">${alternatives.length ? `<div><h3>Ruled less likely</h3><ul class="plain alt-hypotheses">${alternatives.map((a, index) => {
           const key = `alt-${index}`;
@@ -787,6 +807,14 @@ async function renderIncident(id) {
       <section class="data"><div class="tabs" role="tablist">${tabs.map(([key, label], i) => `<button role="tab" data-tab="${key}" aria-selected="${i === 0}">${esc(label)}</button>`).join("")}</div><div class="tab-panel" id="data-panel">${panels[tabs[0][0]]()}</div></section></div>
       <aside class="cause" id="panel" aria-label="Root cause and fixes">${panels.cause()}</aside></div>`;
   const dataPanel = document.getElementById("data-panel");
+  if (!example && report) {
+    api(`/incidents/${encodeURIComponent(incident.artifact_id)}/similar`).then((matches) => {
+      similarHtml = renderSimilar(matches);
+      const causePanel = document.getElementById("panel");
+      // The user may have opened another incident while this was loading.
+      if (similarHtml && dataPanel.isConnected && causePanel) causePanel.innerHTML = panels.cause();
+    }).catch(() => { /* the incident is complete without this hint */ });
+  }
   let current = null;
   const markLine = (eventId, scroll = true) => {
     current = eventId;
