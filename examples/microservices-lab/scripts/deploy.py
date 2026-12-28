@@ -8,11 +8,11 @@ import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tarfile
 import time
-import urllib.error
 import urllib.request
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -35,7 +35,9 @@ class DeployError(RuntimeError):
 
 
 def _git(*args: str) -> bytes:
-    result = subprocess.run(["git", *args], cwd=LAB, capture_output=True, check=False)
+    # Git sets GIT_DIR and similar inside hooks; without this it could read another repository.
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    result = subprocess.run(["git", *args], cwd=LAB, env=env, capture_output=True, check=False)
     if result.returncode:
         raise DeployError(result.stderr.decode(errors="replace").strip() or f"git {args[0]} failed")
     return result.stdout
@@ -93,7 +95,10 @@ def stop() -> None:
     for name, pid in reversed(pids.items()):
         if not _is_ours(name, pid):
             continue
-        os.kill(pid, signal.SIGTERM)
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            continue  # it exited by itself
         deadline = time.monotonic() + 10
         while _is_ours(name, pid):
             if time.monotonic() > deadline:
@@ -102,15 +107,24 @@ def stop() -> None:
     PIDS.unlink(missing_ok=True)
 
 
-def _responds(port: int, path: str = "/healthz") -> bool | None:
-    """True when healthy, False when something else answers, None when nothing is listening."""
+def _in_use(port: int) -> bool:
+    with socket.socket() as probe:
+        probe.settimeout(2)
+        return probe.connect_ex(("127.0.0.1", port)) == 0
+
+
+def _ready(port: int) -> bool:
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=5) as response:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/readyz", timeout=5) as response:
             return bool(response.status == 200)
-    except urllib.error.HTTPError:
-        return False
     except OSError:
-        return None
+        return False
+
+
+def _save_pids(pids: dict[str, int]) -> None:
+    incoming = PIDS.with_suffix(".tmp")
+    incoming.write_text(json.dumps(pids), encoding="utf-8")
+    incoming.replace(PIDS)  # a failed write must not lose the processes already recorded
 
 
 def _start(ports: dict[str, int]) -> bool:
@@ -133,9 +147,14 @@ def _start(ports: dict[str, int]) -> bool:
                 start_new_session=True,
             )
         pids[name] = process.pid
-        PIDS.write_text(json.dumps(pids), encoding="utf-8")
+        try:
+            _save_pids(pids)
+        except OSError as error:
+            process.terminate()
+            process.wait(timeout=10)
+            raise DeployError(f"Could not record the {name} process, so it was stopped: {error}") from error
         deadline = time.monotonic() + 15
-        while not _responds(port, "/readyz"):
+        while not _ready(port):
             if process.poll() is not None or time.monotonic() > deadline:
                 return False
             time.sleep(0.2)
@@ -165,7 +184,7 @@ def _replace_code(commit: str) -> None:
 def _release(commit: str, ports: dict[str, int], history: list[Record], extra: Record) -> Record:
     running = json.loads(PIDS.read_text(encoding="utf-8")) if PIDS.exists() else {}
     for name, port in ports.items():
-        if not (name in running and _is_ours(name, running[name])) and _responds(port) is not None:
+        if not (name in running and _is_ours(name, running[name])) and _in_use(port):
             raise DeployError(f"Port {port} is used by something else. Stop it, or use --port-offset.")
     previous = history[-1]["commit"] if history else None
     files, services = _changes(previous, commit)

@@ -50,6 +50,34 @@ def free_offset() -> int:
     raise RuntimeError("no free ports")
 
 
+def test_a_port_that_is_open_but_silent_counts_as_in_use() -> None:
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        assert deploy._in_use(port)
+    assert not deploy._in_use(port)
+
+
+def test_git_settings_from_the_caller_are_ignored(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "another-repository"))
+    assert deploy._git("rev-parse", "HEAD")
+
+
+def test_stop_continues_when_a_service_has_just_exited(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    pids = tmp_path / "pids.json"
+    monkeypatch.setattr(deploy, "PIDS", pids)
+    monkeypatch.setattr(deploy, "_is_ours", lambda _name, _pid: True)
+
+    def already_gone(_pid: int, _signal: int) -> None:
+        raise ProcessLookupError
+
+    monkeypatch.setattr(deploy.os, "kill", already_gone)
+    deploy._save_pids({"orders": 1, "gateway": 2})
+    deploy.stop()
+    assert not pids.exists()
+
+
 def test_bad_deployment_is_recorded_and_rolled_back_without_losing_orders(tmp_path: Path) -> None:
     lab = tmp_path / "repo" / "examples" / "shop"
     lab.mkdir(parents=True)

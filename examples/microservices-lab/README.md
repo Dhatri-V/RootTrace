@@ -93,7 +93,7 @@ python scripts/deploy.py history           # print every change record
 python scripts/deploy.py stop              # stop the shop and keep its data
 ```
 
-Add `--port-offset 100` before the command to run beside another copy of the shop. Everything is kept in `.deploy/`, which Git ignores. Only the code is replaced, so saved orders survive a deployment and a rollback. A rollback does not undo changes to the database structure.
+Add `--port-offset 100` before the command to avoid ports that another shop is using. Each checkout of the repository runs one deployed shop, so deploying again replaces it even with a different offset. Everything is kept in `.deploy/`, which Git ignores. Only the code is replaced, so saved orders survive a deployment and a rollback. A rollback does not undo changes to the database structure.
 
 Each deployment and rollback prints one JSON change record and adds it to `.deploy/changes.jsonl`:
 
