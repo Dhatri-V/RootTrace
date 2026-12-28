@@ -363,6 +363,55 @@ function incidentMap(payload, report) {
     { description: "Where the problem started and which layers it reached.", actions: legend });
 }
 
+// ---------- failure graph (the saved correlation graph with the report's causal chain on top) ----------
+const GRAPH_MAX_EDGES = 30;
+function graphView(graph, report, events) {
+  const byId = new Map(events.map((e) => [String(e.payload.event_id), e.payload]));
+  const known = new Map((graph?.nodes || []).map((n) => [n.node_id, n]));
+  const order = (a, b) => String(a.timestamp).localeCompare(String(b.timestamp)) || String(a.event_id).localeCompare(String(b.event_id));
+  const nodeOf = new Map([...known.values()].map((n) => [String(n.event_id), n]));
+  // Each causal step cites its events; joining them in time order draws the path the report describes.
+  const causal = new Map();
+  for (const step of report?.causal_chain || []) {
+    const cited = [...new Set((step.evidence || []).map((ref) => nodeOf.get(String(ref.reference_id))).filter(Boolean))].sort(order);
+    cited.slice(1).forEach((node, i) => causal.set(`${cited[i].node_id}|${node.node_id}`, tidy(step.summary)));
+  }
+  const links = (graph?.edges || []).filter((e) => known.has(e.source_id) && known.has(e.target_id)).sort((a, b) => b.score - a.score);
+  const scores = new Map(links.map((e) => [`${e.source_id}|${e.target_id}`, e.score]));
+  const shownLinks = links.slice(0, GRAPH_MAX_EDGES);
+  const used = new Set([...causal.keys()].flatMap((key) => key.split("|")).concat(shownLinks.flatMap((e) => [e.source_id, e.target_id])));
+  const nodes = (used.size ? [...known.values()].filter((n) => used.has(n.node_id)) : [...known.values()].slice(0, GRAPH_MAX_EDGES)).sort(order);
+  return { nodes, links: shownLinks, totalLinks: links.length, totalNodes: known.size, causal, scores, byId };
+}
+function failureGraph(data, report) {
+  const view = graphView(data.graph?.payload, report, data.events);
+  if (!view.nodes.length) return '<div class="empty"><b>No graph saved</b>This incident has no linked events to draw.</div>';
+  const lanes = LAYERS.map(([id]) => id).filter((id) => view.nodes.some((n) => n.layer === id));
+  const left = 104, gap = 78, laneHeight = 104, top = 62;
+  const width = Math.max(720, left + view.nodes.length * gap), height = top + lanes.length * laneHeight - 30;
+  const at = new Map(view.nodes.map((n, i) => [n.node_id, { x: left + 30 + i * ((width - left - 60) / Math.max(1, view.nodes.length - 1)), y: top + lanes.indexOf(n.layer) * laneHeight, i }]));
+  const inChain = new Set([...view.causal.keys()].flatMap((key) => key.split("|")));
+  const curve = (a, b) => (a.y !== b.y ? `M${a.x} ${a.y}C${(a.x + b.x) / 2} ${a.y} ${(a.x + b.x) / 2} ${b.y} ${b.x} ${b.y}`
+    : `M${a.x} ${a.y}Q${(a.x + b.x) / 2} ${a.y - (Math.abs(a.i - b.i) > 1 ? Math.min(44, 12 * Math.abs(a.i - b.i)) : 0)} ${b.x} ${b.y}`);
+  const score = (value) => `${Math.round(value * 100)}%`;
+  const laneArt = lanes.map((id, i) => `<rect x="0" y="${top + i * laneHeight - 48}" width="${width}" height="92" rx="8" style="fill:var(--head-bg)"/><text x="14" y="${top + i * laneHeight + 5}" font-size="14" font-weight="700" style="fill:var(--ink)">${esc(layerName(id))}</text>`).join("");
+  const weak = view.links.filter((e) => !view.causal.has(`${e.source_id}|${e.target_id}`)).map((e) => `<path d="${curve(at.get(e.source_id), at.get(e.target_id))}" style="fill:none;stroke:var(--idle);stroke-width:${(0.5 + e.score * 1.5).toFixed(1)};opacity:.45"><title>Possible link, score ${score(e.score)}</title></path>`).join("");
+  const strong = [...view.causal].map(([key, summary]) => {
+    const [a, b] = key.split("|").map((id) => at.get(id));
+    const value = view.scores.get(key);
+    return `<path d="${curve(a, b)}" marker-end="url(#cause-arrow)" style="fill:none;stroke:var(--bad);stroke-width:3"><title>${esc(summary)}${value === undefined ? "" : ` (link score ${score(value)})`}</title></path>`;
+  }).join("");
+  const dots = view.nodes.map((n) => {
+    const { x, y, i } = at.get(n.node_id), hot = inChain.has(n.node_id);
+    return `<g><title>${esc(tidy(view.byId.get(String(n.event_id))?.message || n.event_id))}</title><circle cx="${x}" cy="${y}" r="14" style="fill:${hot ? "var(--bad)" : "var(--panel)"};stroke:${hot ? "var(--bad)" : "var(--idle)"};stroke-width:2"/><text x="${x}" y="${y + 4.5}" text-anchor="middle" font-size="12" font-weight="700" style="fill:${hot ? "var(--panel)" : "var(--ink)"}">${i + 1}</text><text x="${x}" y="${y + 32}" text-anchor="middle" font-size="11" style="fill:var(--muted)">${esc(new Date(n.timestamp).toISOString().slice(11, 19))}</text></g>`;
+  }).join("");
+  const rows = view.nodes.map((n, i) => `<tr><td class="mono">${i + 1}</td><td class="nowrap">${esc(layerName(n.layer))}</td><td>${esc(tidy(view.byId.get(String(n.event_id))?.message || n.event_id))}</td><td class="nowrap">${inChain.has(n.node_id) ? '<span class="badge red">Yes</span>' : "—"}</td></tr>`).join("");
+  const hidden = [view.links.length < view.totalLinks ? `the strongest ${view.links.length} of ${view.totalLinks} links` : "", view.nodes.length < view.totalNodes ? `${view.nodes.length} of ${view.totalNodes} events` : ""].filter(Boolean).join(" and ");
+  return `<p class="muted" style="margin-top:0">Read from left to right, in time order. ${view.causal.size ? "The red path is how the report says the failure spread." : "The report has no causal path to highlight."} Grey lines only show that events may be related, not that one caused the other.${hidden ? ` Showing ${hidden}.` : ""}</p>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Failure graph, scrolls sideways"><svg viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-label="Failure graph of ${plural(view.nodes.length, "event")}; the table below lists them"><defs><marker id="cause-arrow" viewBox="0 0 10 10" refX="17" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto"><path d="M0 0 10 5 0 10z" style="fill:var(--bad)"/></marker></defs>${laneArt}${weak}${strong}${dots}</svg></div>
+    <div class="table-wrap" style="border:1px solid var(--line);border-radius:8px;margin-top:16px"><table><thead><tr><th>No.</th><th>Layer</th><th>What happened</th><th>On the red path</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
 // ---------- agent walkthrough (built only from saved run data) ----------
 function walkthrough(incident, data) {
   const steps = [];
@@ -646,10 +695,11 @@ async function renderIncident(id) {
     </div>`;
   };
 
-  const tabs = [["cause", "Root cause and fixes"], ["agents", "How the agents worked"], ["timeline", "Timeline"], ["evidence", `Evidence (${data.events.length})`], ["findings", `Findings (${data.findings.length})`]];
+  const tabs = [["cause", "Root cause and fixes"], ["graph", "Failure graph"], ["agents", "How the agents worked"], ["timeline", "Timeline"], ["evidence", `Evidence (${data.events.length})`], ["findings", `Findings (${data.findings.length})`]];
 
   const panels = {
     cause: renderCausePanel,
+    graph: () => failureGraph(data, report),
     agents: () => walkthrough(incident, data),
     timeline: () => ((report?.timeline || p.timeline || []).length
       ? `<div class="table-wrap" style="border:1px solid var(--line);border-radius:8px"><table><thead><tr><th>Time (UTC)</th><th>What happened</th></tr></thead><tbody>${[...(report?.timeline || p.timeline)].sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp))).map((t) => `<tr><td class="mono nowrap">${when(t.timestamp, false)}</td><td>${esc(tidy(t.summary))}</td></tr>`).join("")}</tbody></table></div>`
