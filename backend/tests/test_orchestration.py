@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from datetime import datetime, timezone
 from typing import cast
 
@@ -129,6 +130,24 @@ def test_single_layer_runs_only_its_specialist(layer: Layer) -> None:
 def test_aggregate_order_is_deterministic_not_input_or_completion_order() -> None:
     orchestrator, _ = agents()
     result = orchestrator.run(batch(routed("host", Layer.HYPERVISOR), routed("db", Layer.DATABASE), routed("vm", Layer.VM)))
+    assert [item.layer for item in result.executions] == [Layer.DATABASE, Layer.VM, Layer.HYPERVISOR]
+
+
+def test_specialists_run_at_the_same_time_and_keep_layer_order() -> None:
+    all_started = threading.Barrier(3, timeout=5)  # breaks unless all three are running together
+    host_done = threading.Event()
+
+    def host() -> None:
+        all_started.wait()
+        host_done.set()
+
+    def database() -> None:
+        all_started.wait()
+        assert host_done.wait(5)  # the first layer finishes last
+
+    orchestrator, _ = agents(database=[database], vm=[all_started.wait], host=[host])
+    result = orchestrator.run(batch(routed("db", Layer.DATABASE), routed("vm", Layer.VM), routed("host", Layer.HYPERVISOR)))
+    assert result.status is WorkflowStatus.SUCCESS
     assert [item.layer for item in result.executions] == [Layer.DATABASE, Layer.VM, Layer.HYPERVISOR]
 
 
