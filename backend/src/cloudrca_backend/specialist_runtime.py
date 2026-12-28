@@ -417,15 +417,18 @@ def build_specialist_prompt(request: SpecialistRequest, prompt_version: str) -> 
 
 
 _WHOLE_REPLY_FENCE = re.compile(r"\A\s*```[A-Za-z0-9_-]*[ \t]*\r?\n(?P<body>.*?)\r?\n?```\s*\Z", re.DOTALL)
+_FENCED_BLOCK = re.compile(r"^```[A-Za-z0-9_-]*[ \t]*\r?\n(?P<body>.*?)\r?\n?```[ \t]*\r?$", re.DOTALL | re.MULTILINE)
 
 
 def unwrap_code_fence(text: str) -> str:
-    """Remove one Markdown code fence that wraps the entire reply; otherwise return the text unchanged.
+    """Return the body of the reply's only Markdown code block; otherwise return the text unchanged.
 
-    Models such as Qwen often answer with ```json ... ```. Only a fence around the whole reply is removed,
-    so prose before or after JSON still fails strict validation.
+    Models such as Qwen and Nemotron often add a sentence around ```json ... ```. That text is ignored, and the
+    block still goes through every schema and evidence check. Two or more blocks are ambiguous, so they still fail.
     """
     match = _WHOLE_REPLY_FENCE.match(text)
+    if match is None and text.count("```") == 2:
+        match = _FENCED_BLOCK.search(text)
     return match.group("body") if match else text
 
 

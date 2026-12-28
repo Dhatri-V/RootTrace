@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 import pytest
@@ -33,11 +32,23 @@ def test_whole_reply_fence_is_removed(reply: str, expected: str) -> None:
     [
         'Here is the JSON:\n```json\n{"ok": true}\n```',
         '```json\n{"ok": true}\n```\nLet me know if you need more.',
+        'Here is the JSON:\r\n```json\r\n{"ok": true}\r\n```\r\nDone.',
+    ],
+)
+def test_text_around_the_only_code_block_is_ignored(reply: str) -> None:
+    assert unwrap_code_fence(reply) == '{"ok": true}'
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        'First:\n```json\n{"ok": true}\n```\nOr:\n```json\n{"ok": false}\n```',
+        'Here is the JSON: {"ok": true}',
         '```json\n{"ok": true}',
         '{"ok": true}\n```',
     ],
 )
-def test_partial_or_prose_wrapped_replies_are_left_to_fail_validation(reply: str) -> None:
+def test_partial_or_ambiguous_replies_are_left_to_fail_validation(reply: str) -> None:
     assert unwrap_code_fence(reply) == reply
 
 
@@ -60,9 +71,27 @@ def test_fenced_specialist_and_rca_replies_complete_the_pipeline(aiops_jsonl: by
     assert len(transport.prompts["main_rca"]) == 2
 
 
-def test_prose_wrapped_reply_still_fails_closed(aiops_jsonl: bytes, scripted_jcode: Any, agents_for: Any) -> None:
-    prose = "Here is the analysis:\n" + fenced(json.dumps({"findings": []}))
-    transport = scripted_jcode({"database": [prose] * 4, "vm": [prose] * 2})
+def test_reply_with_text_around_one_block_needs_no_repair(aiops_jsonl: bytes, scripted_jcode: Any, agents_for: Any) -> None:
+    class ExplainingJCode(scripted_jcode):  # type: ignore[misc, valid-type]
+        def respond(self, prompt: str) -> str:
+            return "Looking at the input, I can see an anomaly.\n\n" + fenced(super().respond(prompt))
+
+    transport = ExplainingJCode()
+    routing = load_routing_config("config/routing/aiops2025.yaml")
+    result = RcaPipeline(lambda _: ("aiops.jsonl", aiops_jsonl), lambda: agents_for(transport), routing)({"dataset_id": "d"})
+    assert result.status is JobStatus.COMPLETED
+    assert len(transport.prompts["main_rca"]) == 2
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "Two options:\n" + fenced('{"findings": []}') + "\nor\n" + fenced('{"findings": []}'),
+        "Here is the analysis:\n" + fenced('{"findings": [{"made_up": true}]}'),
+    ],
+)
+def test_ambiguous_or_invalid_block_still_fails_closed(bad: str, aiops_jsonl: bytes, scripted_jcode: Any, agents_for: Any) -> None:
+    transport = scripted_jcode({"database": [bad] * 4, "vm": [bad] * 2})
     routing = load_routing_config("config/routing/aiops2025.yaml")
     result = RcaPipeline(lambda _: ("aiops.jsonl", aiops_jsonl), lambda: agents_for(transport), routing)({"dataset_id": "d"})
     assert result.status is JobStatus.FAILED
