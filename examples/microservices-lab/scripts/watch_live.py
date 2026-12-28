@@ -39,8 +39,9 @@ def collect_window(logs: Sequence[Path], start: datetime, now: datetime) -> tupl
     return records, result.counts["app.error"]
 
 
-def _post(url: str, body: bytes = b"", content_type: str = "application/json") -> dict[str, object]:
-    request = urllib.request.Request(url, data=body, headers={"Content-Type": content_type}, method="POST")
+def _post(url: str, body: bytes = b"", content_type: str = "application/json", key: str | None = None) -> dict[str, object]:
+    headers = {"Content-Type": content_type, **({"Idempotency-Key": key} if key else {})}
+    request = urllib.request.Request(url, data=body, headers=headers, method="POST")
     with urllib.request.urlopen(request, timeout=30) as response:
         payload = json.load(response)
     if not isinstance(payload, dict):
@@ -48,16 +49,16 @@ def _post(url: str, body: bytes = b"", content_type: str = "application/json") -
     return payload
 
 
-def start_analysis(api: str, records: Sequence[Record]) -> str:
-    """Upload the records and start one analysis job; return its ID."""
+def start_analysis(api: str, records: Sequence[Record], key: str | None = None) -> str:
+    """Upload the records and start one analysis job; return its ID. The same key always returns the same job."""
     boundary = uuid4().hex
     lines = "".join(json.dumps(record, sort_keys=True) + "\n" for record in records)
     body = (
         f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="live.jsonl"\r\n'
         f"Content-Type: application/x-ndjson\r\n\r\n{lines}\r\n--{boundary}--\r\n"
     ).encode()
-    dataset = _post(f"{api}/api/v1/datasets", body, f"multipart/form-data; boundary={boundary}")
-    job = _post(f"{api}/api/v1/datasets/{dataset['dataset_id']}/analysis")
+    dataset = _post(f"{api}/api/v1/datasets", body, f"multipart/form-data; boundary={boundary}", key)
+    job = _post(f"{api}/api/v1/datasets/{dataset['dataset_id']}/analysis", key=key)
     return str(job["job_id"])
 
 

@@ -17,6 +17,7 @@ from dateutil import parser as date_parser
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from .contracts import Layer, NormalizedEvent, Provenance, ProvenanceKind, Severity
+from .redaction import redact
 
 MISSING_STRINGS = frozenset({"", "null", "none", "nan"})
 DATABASE_COMPONENTS = frozenset({"redis", "tidb", "tikv", "pd"})
@@ -336,7 +337,7 @@ def normalize_record(record: SourceRecord, *, assumed_timezone: str | None = Non
     """Normalize one supported source record and return its event and fingerprint."""
     if record.parse_error:
         raise NormalizationError(record.parse_reason or RejectionReason.MALFORMED_RECORD, record.parse_error)
-    data = record.data
+    data: dict[str, Any] = redact(record.data)  # every prompt, report and stored event is built from this copy
     if "cloudrca_record" in data:
         # CloudRCA application/database/VM/CloudWatch records use their own validated shapes (cloudrca_records.py);
         # the AIOps2025 path below is unchanged.
@@ -465,7 +466,7 @@ def normalize_batch(
     duplicates: list[DuplicateRecord] = []
     rejected: list[RejectedRecord] = []
     for record in record_list:
-        raw = _safe_record(record.data)
+        raw = _safe_record(redact(record.data))
         try:
             event, fingerprint = normalize_record(record, assumed_timezone=assumed_timezone)
             if fingerprint in seen:

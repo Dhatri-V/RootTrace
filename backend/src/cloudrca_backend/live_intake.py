@@ -14,6 +14,7 @@ from sqlalchemy import Column, Engine, Integer, MetaData, Table, Text, delete, f
 
 from .contracts import Severity
 from .normalization import NormalizationError, SourceRecord, normalize_record
+from .redaction import redact
 from .settings import SettingsError
 
 MAX_BATCH_BYTES = 1024 * 1024
@@ -89,7 +90,7 @@ class LiveIntake:
                 continue
             rows[fingerprint] = {
                 "app": app, "fingerprint": fingerprint, "received_at": now.isoformat(),
-                "is_error": int(event.severity in {Severity.ERROR, Severity.CRITICAL}), "record": json.dumps(data, sort_keys=True),
+                "is_error": int(event.severity in {Severity.ERROR, Severity.CRITICAL}), "record": json.dumps(redact(data), sort_keys=True),
             }
         with self._engine.begin() as connection:
             connection.execute(delete(records_table).where(records_table.c.received_at < (now - KEEP_RECORDS).isoformat()))

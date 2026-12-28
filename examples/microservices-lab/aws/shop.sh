@@ -4,6 +4,7 @@
 #   ./shop.sh deploy [commit]    run the latest main, or one commit from it
 #   ./shop.sh rollback           return to the previous working version
 #   ./shop.sh history            print every change record
+#   ./shop.sh watch              start a RootTrace analysis by itself whenever orders fail on AWS
 #   ./shop.sh down               delete everything, including saved orders (asks first)
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -59,12 +60,27 @@ case "$action" in
       echo "  gh variable set ${pair%%=*} --body '$(terraform output -raw "${pair##*=}")'"
     done
     ;;
+  watch)
+    # Sign-in keys last only minutes, so the CLI fetches new ones itself and then switches to the read-only role.
+    folder="$(mktemp -d)"
+    trap 'rm -rf "$folder"' EXIT
+    cat >"$folder/config" <<CONFIG
+[profile shop-login]
+credential_process = env -u AWS_CONFIG_FILE -u AWS_PROFILE aws configure export-credentials --profile ${AWS_PROFILE:-cloudrca-login}
+[profile shop-read]
+role_arn = $(terraform output -raw read_role)
+source_profile = shop-login
+CONFIG
+    env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
+      AWS_CONFIG_FILE="$folder/config" AWS_PROFILE=shop-read "${PYTHON:-python3}" ../scripts/watch_cloudwatch.py \
+      --region "$region" --instance-id "$(terraform output -raw instance_id)" --api "${ROOTTRACE_URL:-http://localhost:8000}"
+    ;;
   deploy | rollback | history)
     login
     send "$action" "${2:-main}"
     ;;
   *)
-    sed -n '2,7p' "$(basename "$0")" >&2
+    sed -n '2,8p' "$(basename "$0")" >&2
     exit 2
     ;;
 esac
