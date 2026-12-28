@@ -63,6 +63,13 @@ def test_failure_graph_tab_can_draw_the_saved_example(tmp_path: Path) -> None:
     assert all(len({ref["reference_id"] for ref in step["evidence"]} & drawn) >= 2 for step in report["causal_chain"])
 
 
+def test_incident_page_shows_the_answer_before_the_numbers(tmp_path: Path) -> None:
+    script = TestClient(create_app(tmp_path / "jobs.sqlite3")).get("/ui/app.js").text
+    page = script[script.index("const facts = [") :]
+    order = [page.index(part) for part in ("incidentMap(p, report)", 'id="panel"', 'container("Details"', "investigationEvaluation(")]
+    assert order == sorted(order)
+
+
 def test_browser_console_includes_severity_and_business_impact_summary(tmp_path: Path) -> None:
     client = TestClient(create_app(tmp_path / "jobs.sqlite3"))
     js = client.get("/ui/app.js").text

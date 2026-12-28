@@ -345,22 +345,12 @@ const MAP_ICON = {
 function incidentMap(payload, report) {
   const affected = new Set(Array.isArray(payload.affected_layers) ? payload.affected_layers : [payload.layer]);
   const root = report ? report.root_cause_layer : "";
-  const parts = LAYERS.map(([id, name, detail], index) => {
-    const x = 8 + index * 188;
+  const cells = LAYERS.map(([id, name, detail]) => {
     const kind = id === root ? "root" : affected.has(id) ? "hit" : "idle";
-    const color = { root: "var(--bad)", hit: "var(--warn)", idle: "var(--idle)" }[kind];
-    const fill = { root: "var(--bad-soft)", hit: "var(--warn-soft)", idle: "var(--panel)" }[kind];
-    const label = { root: "Root cause", hit: "Affected", idle: "No data" }[kind];
-    const arrow = index ? `<path d="M${x - 26} 54h16m-5 -4 5 4-5 4" style="fill:none;stroke:var(--idle);stroke-width:1.5"/>` : "";
-    return `${arrow}<rect x="${x}" y="10" width="164" height="88" rx="10" style="fill:${fill};stroke:${color};stroke-width:${kind === "root" ? 2.5 : 1.5}"${kind === "idle" ? ' stroke-dasharray="5 4"' : ""}/>
-      <g transform="translate(${x + 26} 42) scale(1.15)" style="fill:none;stroke:${color};stroke-width:1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${MAP_ICON[id]}"/></g>
-      <text x="${x + 48}" y="39" font-size="15" font-weight="700" style="fill:var(--ink)">${name}</text>
-      <text x="${x + 48}" y="57" font-size="12" style="fill:var(--muted)">${detail}</text>
-      <text x="${x + 16}" y="86" font-size="12" font-weight="700" style="fill:${color}">${label}</text>`;
+    const label = { root: "Started here", hit: "Affected", idle: "No data" }[kind];
+    return `<li class="${kind}"><svg viewBox="-12 -12 24 24" aria-hidden="true"><path d="${MAP_ICON[id]}"/></svg><div><b>${name}</b><span>${detail}</span></div><em>${label}</em></li>`;
   }).join("");
-  const legend = '<div class="legend"><span><i style="background:var(--bad)"></i>Root cause</span><span><i style="background:var(--warn)"></i>Affected</span><span><i style="background:var(--panel);border:1px dashed var(--idle)"></i>No data</span></div>';
-  return container("Incident map", `<div class="map"><svg viewBox="0 0 760 108" role="img" aria-label="Stack from application to host; root cause layer: ${esc(layerName(root))}">${parts}</svg></div>`,
-    { description: "Where the problem started and which layers it reached.", actions: legend });
+  return `<ol class="layers" aria-label="System layers, from the application down to the host">${cells}</ol>`;
 }
 
 // ---------- failure graph (the saved correlation graph with the report's causal chain on top) ----------
@@ -510,21 +500,21 @@ function incidentImpact(p, events, win) {
 function incidentTable(items, { limit } = {}) {
   if (!items.length) return `<div class="empty"><b>No incidents yet</b>Run an analysis to see incidents here. <a href="#/analyze">Run analysis</a></div>`;
   const rows = (limit ? items.slice(0, limit) : items).map((item) => `<tr class="clickable" data-href="#/incidents/${esc(item.artifact_id)}">
-      <td><a href="#/incidents/${esc(item.artifact_id)}">${esc(summaryOf(item.payload))}</a></td>
+      <td><a class="row-title" href="#/incidents/${esc(item.artifact_id)}">${esc(summaryOf(item.payload))}</a></td>
       <td>${outcomeStatus(item.payload.analysis_outcome)}</td>
       <td class="nowrap">${esc(layerName(item.payload.layer))}</td>
       <td class="nowrap">${esc(titleCase(item.payload.severity || "unknown"))}</td>
       <td class="nowrap mono">${when(item.payload.timestamp)}</td></tr>`).join("");
-  return `<div class="table-wrap"><table><thead><tr><th>Incident</th><th>Analysis</th><th>Layer</th><th>Severity</th><th>Started (UTC)</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  return `<div class="table-wrap incident-rows"><table><thead><tr><th>Incident</th><th>Analysis</th><th>Layer</th><th>Severity</th><th>Started (UTC)</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
 async function renderDashboard() {
   app.innerHTML = pageHead([["RootTrace", "#/"], ["Dashboard"]], "Dashboard", "Incidents RootTrace has analyzed and the latest root cause it found.",
-    `${EXAMPLE_LINK}<a class="btn primary" href="#/analyze">Run analysis</a>`) + loading();
+    `${EXAMPLE_LINK}<a class="btn" href="#/analyze">Run analysis</a>`) + loading();
   const items = await allIncidents(true);
   const found = items.filter((i) => i.payload.analysis_outcome === "rca_reported");
   const failed = items.filter((i) => i.payload.analysis_outcome === "rca_failed");
-  const metric = (label, value, hint, small = false) => `<section class="container metric"><div class="label">${label}</div><div class="value${small ? " small" : ""}">${value}</div><div class="hint">${hint}</div></section>`;
+  const metric = (label, value, hint, small = false) => `<div class="metric"><div class="label">${label}</div><div class="value${small ? " small" : ""}">${value}</div><div class="hint">${hint}</div></div>`;
   let spotlight = "";
   if (found.length) {
     const latest = found[0];
@@ -532,15 +522,15 @@ async function renderDashboard() {
     const report = data.report ? data.report.payload : null;
     if (report) {
       const fixes = (report.remediations || []).slice(0, 3).map((f) => `<li><span class="badge blue">${esc(titleCase(f.kind))}</span> ${esc(tidy(f.action))}</li>`).join("");
-      spotlight = incidentMap(latest.payload, report) + container("Latest root cause",
-        `<div class="root"><div class="k">Probable root cause · confidence ${esc(confidence(report.confidence))}</div><p>${esc(tidy(report.probable_root_cause))}</p></div>
-         ${fixes ? `<h3 style="margin:16px 0 8px;font-size:15px">Top suggested fixes</h3><ul class="plain">${fixes}</ul>` : ""}`,
-        { description: `${esc(when(latest.payload.timestamp))} UTC`, actions: `<a class="btn" href="#/incidents/${esc(latest.artifact_id)}">View details</a>` });
+      spotlight = container("Latest root cause",
+        `${incidentMap(latest.payload, report)}<div class="root"><div class="k">Probable root cause · confidence ${esc(confidence(report.confidence))}</div><p>${esc(tidy(report.probable_root_cause))}</p></div>
+         ${fixes ? `<h3 style="margin:20px 0 8px">Top suggested fixes</h3><ul class="plain">${fixes}</ul>` : ""}`,
+        { description: `${esc(when(latest.payload.timestamp))} UTC`, actions: `<a class="btn primary" href="#/incidents/${esc(latest.artifact_id)}">See the full analysis</a>` });
     }
   }
   app.innerHTML = pageHead([["RootTrace", "#/"], ["Dashboard"]], "Dashboard", "Incidents RootTrace has analyzed and the latest root cause it found.",
-    `${EXAMPLE_LINK}<a class="btn primary" href="#/analyze">Run analysis</a>`) +
-    `<div class="grid cols-4" style="margin-bottom:20px">${metric("Incidents", items.length, "All analyzed incidents")}${metric("Root cause found", found.length, "With an evidence-backed report")}${metric("Analysis failed", failed.length, "Retry from Run analysis")}${metric("Latest incident", items.length ? when(items[0].payload.timestamp) : "None", "UTC", true)}</div>` +
+    `${EXAMPLE_LINK}<a class="btn" href="#/analyze">Run analysis</a>`) +
+    `<div class="metrics">${metric("Incidents", items.length, "All analyzed incidents")}${metric("Root cause found", found.length, "With an evidence-backed report")}${metric("Analysis failed", failed.length, "Retry from Run analysis")}${metric("Latest incident", items.length ? when(items[0].payload.timestamp) : "None", "UTC", true)}</div>` +
     spotlight + container("Recent incidents", incidentTable(items, { limit: 8 }), { counter: items.length, flush: true, actions: '<a class="btn" href="#/incidents">View all</a>' });
 }
 
@@ -549,7 +539,7 @@ async function renderIncidents() {
   app.innerHTML = head + loading();
   const items = await allIncidents(true);
   const options = (values, label) => `<option value="">${label}</option>` + values.map(([v, t]) => `<option value="${v}">${esc(t)}</option>`).join("");
-  app.innerHTML = head + `<section class="container"><div class="container-head"><div><h2>Incidents <span class="counter" id="count">(${items.length})</span></h2></div></div>
+  app.innerHTML = head + `<section class="container"><div class="container-head"><div><h2>All incidents <span class="counter" id="count">(${items.length})</span></h2></div></div>
     <div class="filters"><input id="q" type="search" placeholder="Find incidents" aria-label="Find incidents">
     <select id="outcome" aria-label="Analysis outcome">${options(Object.entries(OUTCOME).map(([k, [, t]]) => [k, t]), "Any analysis outcome")}</select>
     <select id="layer" aria-label="Layer">${options([...LAYERS.map(([id, name]) => [id, name]), ["cross_layer", "Cross-layer"]], "Any layer")}</select></div>
@@ -583,7 +573,8 @@ async function renderIncident(id) {
   const p = incident.payload;
   const report = data.report ? data.report.payload : null;
   const components = [...new Set((p.affected_components || []).map((c) => c.component_id))];
-  const title = report && components.length ? `Incident on ${components.slice(0, 3).join(", ")}` : summaryOf(p);
+  const culprit = report?.root_cause_component?.component_id;
+  const title = culprit ? `${layerName(report.root_cause_layer)} problem on ${culprit}` : report && components.length ? `Incident on ${components.slice(0, 3).join(", ")}` : summaryOf(p);
   const download = report ? `<button class="btn" data-download="json">Download JSON</button>${report.markdown ? '<button class="btn" data-download="md">Download Markdown</button>' : ""}` : "";
   const replay = p.dataset_id ? '<button class="btn" id="replay">Replay analysis</button>' : "";
   const win = p.time_window || {};
@@ -619,8 +610,8 @@ async function renderIncident(id) {
           <div class="review-actions" role="group" aria-label="Review probable root cause">${reviewButtonsHtml("root", rootDecision, "probable root cause")}</div>
         </div>
         ${renderFixes()}
-        <div class="grid cols-2"><div><h3 style="font-size:16px;margin:0 0 10px">How it happened</h3><ol class="chain">${(report.causal_chain || []).map((e) => `<li>${esc(tidy(e.summary))}</li>`).join("")}</ol></div>
-        <div class="stack">${alternatives.length ? `<div><h3 style="font-size:16px;margin:0 0 8px">Ruled less likely</h3><ul class="plain alt-hypotheses">${alternatives.map((a, index) => {
+        <div class="grid cols-2"><div><h3>How it happened</h3><ol class="chain">${(report.causal_chain || []).map((e) => `<li>${esc(tidy(e.summary))}</li>`).join("")}</ol></div>
+        <div class="stack">${alternatives.length ? `<div><h3>Ruled less likely</h3><ul class="plain alt-hypotheses">${alternatives.map((a, index) => {
           const key = `alt-${index}`;
           const altDecision = isReviewDecision(review[key]) ? review[key] : null;
           return `<li data-hypothesis="${key}"><div class="alt-hypothesis-row"><div class="alt-hypothesis-text"><span>${esc(tidy(a.summary))} <span class="muted">(${esc(titleCase(a.confidence?.level || "n/a"))})</span></span><span data-review-badge>${reviewBadgeHtml(altDecision)}</span></div><div class="review-actions" role="group" aria-label="Review alternative hypothesis ${index + 1}">${reviewButtonsHtml(key, altDecision, `alternative hypothesis ${index + 1}`)}</div></div></li>`;
@@ -697,7 +688,7 @@ async function renderIncident(id) {
     }).join("");
 
     return `<div>
-      <h3 style="font-size:16px;margin:0 0 8px">Suggested fixes</h3>
+      <h3>Suggested fixes</h3>
       <p class="muted" id="fix-review-summary" aria-live="polite" style="margin:0 0 10px">
         ${approvedCount} of ${fixes.length} fixes approved
       </p>
@@ -724,13 +715,18 @@ async function renderIncident(id) {
     evidence: () => (data.events.length ? `<p class="muted" style="margin-top:0">The exact log lines and metrics behind this incident. Click a row to see the raw record.</p><div class="table-wrap" style="border:1px solid var(--line);border-radius:8px"><table><thead><tr><th>Time (UTC)</th><th>Layer</th><th>Severity</th><th>Message</th></tr></thead><tbody>${data.events.map((e) => `<tr><td class="mono nowrap">${when(e.payload.timestamp, false)}</td><td class="nowrap">${esc(layerName(e.payload.layer))}</td><td class="nowrap">${esc(titleCase(e.payload.severity))}</td><td><details class="row-details"><summary>${esc(e.payload.message || e.payload.event_id)}</summary><pre class="json">${esc(JSON.stringify(e.payload, null, 2))}</pre></details></td></tr>`).join("")}</tbody></table></div>` : '<div class="empty"><b>No evidence saved</b></div>'),
     findings: () => (data.findings.length ? `<div class="stack">${data.findings.map((f) => { const d = f.payload.finding || {}; return `<div class="container" style="margin:0"><div class="container-head"><div><h2 style="font-size:16px">${esc(f.payload.specialist)} · ${esc(layerName(f.payload.layer))}: ${esc(titleCase(d.error_type || "finding"))}</h2><p>Confidence ${esc(confidence(d.confidence))}</p></div>${status(f.payload.severity === "critical" || f.payload.severity === "error" ? "bad" : "warn", titleCase(f.payload.severity || ""))}</div><div class="container-body"><ul class="plain">${(d.observations || []).map((o) => `<li>${esc(tidy(o.statement))}</li>`).join("")}</ul>${(d.symptoms || []).length ? `<p class="muted" style="margin:8px 0 0">Symptoms: ${esc(d.symptoms.map((x) => tidy(x?.statement ?? x)).join(", "))}</p>` : ""}</div></div>`; }).join("")}</div>` : '<div class="empty"><b>No specialist findings saved</b></div>'),
   };
-  app.innerHTML = pageHead([["RootTrace", "#/"], ["Incidents", "#/incidents"], [title]], title, esc(summaryOf(p)), `${download}${example ? "" : replay}`) +
-    (example ? `<div class="alert info" style="margin-bottom:20px">${ICON.info}<div><b>Saved example, not a live analysis</b>A real RootTrace result for the made-up sample incident, saved on ${esc(when(example.analyzed_at))} UTC. No AI is running now.</div></div>` : "") +
-    container("Details", `<div class="kv">${kv}</div>`) +
-    container("Severity & Business Impact", `<div class="kv">${impactKv}</div>`, { description: esc(impact.sentence) }) +
-    investigationEvaluation(incident, data, report) +
+  const facts = [
+    outcomeStatus(p.analysis_outcome),
+    ...(report ? [`Confidence: ${esc(confidence(report.confidence))}`] : []),
+    `${when(win.start || p.timestamp)}${win.end ? ` to ${when(win.end, false)}` : ""} UTC`,
+    esc(impact.sentence.replace(/\.$/, "")),
+  ].map((fact) => `<span>${fact}</span>`).join("");
+  app.innerHTML = pageHead([["RootTrace", "#/"], ["Incidents", "#/incidents"], [title]], title, `<span class="facts">${facts}</span>`, `${download}${example ? "" : replay}`) +
+    (example ? `<div class="alert info">${ICON.info}<div><b>Saved example, not a live analysis</b>A real RootTrace result for the made-up sample incident, saved on ${esc(when(example.analyzed_at))} UTC. No AI is running now.</div></div>` : "") +
     incidentMap(p, report) +
-    `<section class="container"><div class="tabs" role="tablist">${tabs.map(([key, label], i) => `<button role="tab" data-tab="${key}" aria-selected="${i === 0}">${esc(label)}</button>`).join("")}</div><div class="tab-panel" id="panel">${panels.cause()}</div></section>`;
+    `<section class="container"><div class="tabs" role="tablist">${tabs.map(([key, label], i) => `<button role="tab" data-tab="${key}" aria-selected="${i === 0}">${esc(label)}</button>`).join("")}</div><div class="tab-panel" id="panel">${panels.cause()}</div></section>` +
+    `<div class="grid cols-2 facts-grid">${container("Details", `<div class="kv">${kv}</div>`)}${container("Severity & Business Impact", `<div class="kv">${impactKv}</div>`, { description: esc(impact.sentence) })}</div>` +
+    investigationEvaluation(incident, data, report);
   const panel = document.getElementById("panel");
   panel.addEventListener("click", (event) => {
     const button = event.target.closest("button[data-review-key]");
@@ -904,7 +900,7 @@ function renderHow() {
     ["Report and verify", "The main agent names the root cause and fixes; code rejects any claim without a real log line."]];
   app.innerHTML = pageHead([["RootTrace", "#/"], ["How it works"]], "How it works", "From raw logs to a verified root cause in five steps.") +
     container("Pipeline", `<div class="how-steps">${steps.map(([t, d], i) => `<div><span class="badge">Step ${i + 1}</span><b style="margin-top:6px">${t}</b><span>${d}</span></div>`).join("")}</div>`) +
-    container("What is AI and what is code", `<div class="grid cols-2"><div><h3 style="font-size:15px;margin:0 0 6px">Plain code</h3><ul class="plain"><li>Collecting logs and metrics</li><li>Normalizing and removing duplicates</li><li>Routing events to layers and grouping incidents</li><li>Anomaly rules and correlation scoring</li><li>Checking every AI answer against the evidence</li></ul></div><div><h3 style="font-size:15px;margin:0 0 6px">AI agents</h3><ul class="plain"><li>Database agent (A1) and VM agent (A2)</li><li>Hypervisor agent (A3) when host data exists</li><li>Main RCA agent: root cause, cause-and-effect chain, fixes</li></ul></div></div>`);
+    container("What is AI and what is code", `<div class="grid cols-2"><div><h3>Plain code</h3><ul class="plain"><li>Collecting logs and metrics</li><li>Normalizing and removing duplicates</li><li>Routing events to layers and grouping incidents</li><li>Anomaly rules and correlation scoring</li><li>Checking every AI answer against the evidence</li></ul></div><div><h3>AI agents</h3><ul class="plain"><li>Database agent (A1) and VM agent (A2)</li><li>Hypervisor agent (A3) when host data exists</li><li>Main RCA agent: root cause, cause-and-effect chain, fixes</li></ul></div></div>`);
 }
 
 // ---------- router ----------
