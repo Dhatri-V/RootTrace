@@ -29,6 +29,7 @@ from .main_rca_agent import (
     MainRcaMetadata,
     MainRcaRequest,
     MainRcaResult,
+    fallback_config,
     load_main_rca_runtime_config,
 )
 from .normalization import SourceRecord, normalize_batch, read_aiops2025_records
@@ -116,7 +117,9 @@ def production_agents(environ: Mapping[str, str] | None = None) -> AnalysisAgent
     values = os.environ if environ is None else environ
     settings = load_settings(values)
     transport = JCodeCliTransport()
-    runtime = SpecialistRuntime(load_specialist_runtime_config(settings, values), transport)
+    specialist_config, main_config = load_specialist_runtime_config(settings, values), load_main_rca_runtime_config(settings, values)
+    runtime = SpecialistRuntime(specialist_config, transport)
+    use_fallback = values.get("CLOUDRCA_MAIN_RCA_FALLBACK", "on").strip().lower() != "off"
     return AnalysisAgents(
         # Agents return their own analysis models; the orchestrator only serializes ``output``.
         specialists={
@@ -124,7 +127,9 @@ def production_agents(environ: Mapping[str, str] | None = None) -> AnalysisAgent
             Layer.VM: cast(SpecialistAgent, VMAgent(runtime)),
             Layer.HYPERVISOR: cast(SpecialistAgent, HypervisorAgent(runtime)),
         },
-        main_rca=MainRcaAgent(load_main_rca_runtime_config(settings, values), transport),
+        main_rca=MainRcaAgent(
+            main_config, transport, fallback=fallback_config(main_config, specialist_config) if use_fallback else None
+        ),
     )
 
 
