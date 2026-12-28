@@ -128,7 +128,15 @@ def _parse_gemini_response(payload: dict[str, Any]) -> tuple[str, str, int | Non
     )
 
 
-def run_gemini_baseline(scenario: Scenario, api_key: str | None, model: str, timeout: float) -> Diagnosis:
+def run_gemini_baseline(
+    scenario: Scenario,
+    api_key: str | None,
+    model: str,
+    timeout: float,
+    *,
+    rate_limit_retries: int = 2,
+    retry_backoff_seconds: float = 15.0,
+) -> Diagnosis:
     started = time.perf_counter()
     if not api_key:
         return _failure("GEMINI_API_KEY is not configured", started)
@@ -150,17 +158,42 @@ def run_gemini_baseline(scenario: Scenario, api_key: str | None, model: str, tim
         headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
         method="POST",
     )
-    try:
-        with urlopen(request, timeout=timeout) as response:
-            payload = json.loads(response.read())
-        layer, component, input_tokens, output_tokens = _parse_gemini_response(payload)
-    except HTTPError as exc:
-        return _failure(f"Gemini API returned HTTP {exc.code}", started)
-    except (URLError, TimeoutError, OSError):
-        return _failure("Gemini API request failed or timed out", started)
-    except (json.JSONDecodeError, ValueError):
-        return _failure("Gemini response could not be parsed", started)
-    return Diagnosis(layer, component, time.perf_counter() - started, input_tokens, output_tokens)
+    for attempt in range(rate_limit_retries + 1):
+        try:
+            with urlopen(request, timeout=timeout) as response:
+                payload = json.loads(response.read())
+            layer, component, input_tokens, output_tokens = _parse_gemini_response(payload)
+        except HTTPError as exc:
+            if exc.code != 429 or attempt == rate_limit_retries:
+                return _failure(f"Gemini API returned HTTP {exc.code}", started)
+            retry_after = exc.headers.get("Retry-After") if exc.headers else None
+            try:
+                delay = float(retry_after) if retry_after is not None else retry_backoff_seconds * (2**attempt)
+            except ValueError:
+                delay = retry_backoff_seconds * (2**attempt)
+            time.sleep(max(0.0, delay))
+            continue
+        except (URLError, TimeoutError, OSError):
+            return _failure("Gemini API request failed or timed out", started)
+        except (json.JSONDecodeError, ValueError):
+            return _failure("Gemini response could not be parsed", started)
+        return Diagnosis(layer, component, time.perf_counter() - started, input_tokens, output_tokens)
+    return _failure("Gemini API returned HTTP 429", started)
+
+
+def run_gemini_baselines(
+    scenarios: list[Scenario],
+    api_key: str | None,
+    model: str,
+    timeout: float,
+    request_interval_seconds: float,
+) -> list[Diagnosis]:
+    results: list[Diagnosis] = []
+    for index, scenario in enumerate(scenarios):
+        if api_key and index and request_interval_seconds > 0:
+            time.sleep(request_interval_seconds)
+        results.append(run_gemini_baseline(scenario, api_key, model, timeout))
+    return results
 
 
 def _prediction(diagnosis: Diagnosis, scenario: Scenario) -> str:
@@ -218,13 +251,17 @@ def main() -> int:
     parser.add_argument("--model", default=os.environ.get("GEMINI_MODEL", "gemini-2.5-flash"))
     parser.add_argument("--timeout", type=float, default=120.0)
     parser.add_argument("--scenarios-dir", type=Path, default=DEFAULT_SCENARIOS)
+    parser.add_argument("--request-interval-seconds", type=float, default=6.0)
     args = parser.parse_args()
     scenarios = load_scenarios(args.scenarios_dir)
     roottrace = [run_roottrace(scenario) for scenario in scenarios]
-    baseline = [
-        run_gemini_baseline(scenario, os.environ.get("GEMINI_API_KEY"), args.model, args.timeout)
-        for scenario in scenarios
-    ]
+    baseline = run_gemini_baselines(
+        scenarios,
+        os.environ.get("GEMINI_API_KEY"),
+        args.model,
+        args.timeout,
+        args.request_interval_seconds,
+    )
     print(render_table(scenarios, roottrace, baseline))
     return 0
 

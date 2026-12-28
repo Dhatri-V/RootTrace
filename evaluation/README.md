@@ -18,7 +18,10 @@ time, token counts where exposed by the provider, and failures. Missing configur
 reported for every affected scenario rather than silently omitted. RootTrace's current report artifacts do not
 expose token usage, so those cells are `N/A`. No Gemini request is made unless `GEMINI_API_KEY` is set. The baseline
 model can be changed with `GEMINI_MODEL` or `--model`; RootTrace requires its usual Qwen specialist and main-RCA
-provider configuration. The benchmark can incur provider charges when those credentials are configured.
+provider configuration. The baseline spaces requests by six seconds by default (`--request-interval-seconds` can
+change this) and retries HTTP 429 responses at most twice, honoring `Retry-After` when supplied and otherwise using
+bounded exponential backoff. A depleted daily/project quota will still fail until it resets; rerun the comparison
+after quota is available. The benchmark can incur provider charges when those credentials are configured.
 
 The baseline is one Gemini request containing the raw JSONL and a request for JSON output. It does not call RootTrace,
 specialist agents, routing logic, tools, or evidence checks. Its specific limitation is that no mechanism verifies
