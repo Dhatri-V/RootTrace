@@ -330,6 +330,23 @@ environment must be available for it to complete. These commands document the
 integration workflow only; they do not claim that a live RootTrace analysis has been
 run or succeeded.
 
+### Live demo: no file upload
+
+With RootTrace running, one command starts the three services, sends steady orders, and
+watches their logs. Press Enter to exhaust the orders connection pool. The watcher sees
+the errors, sends the last 60 seconds of logs, and starts the analysis by itself. From the
+repository root:
+
+```sh
+.venv/bin/python examples/microservices-lab/scripts/live_demo.py
+```
+
+On Windows, use `.venv\Scripts\python.exe` instead. This starts a real analysis, so it uses
+the configured model providers. To watch services you started yourself, run
+`scripts/watch_live.py --logs <files>`; it starts at most one analysis per five minutes.
+The computer name and home folder are removed before sending. Other personal data in your
+logs is not, and the watcher does not name the fault, so the model gets no hint.
+
 ## Troubleshooting and limitations
 
 - If a service cannot bind, check that its local port is free. The local service-crash
