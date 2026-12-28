@@ -106,6 +106,8 @@ def test_semantic_failures_log_issue_types_without_identifiers() -> None:
     assert failures[0]["issues"] == [
         {"type": "unknown_evidence_reference", "loc": "evidence.0.reference_id"},
         {"type": "unknown_evidence_reference", "loc": "causal_chain.0.evidence.0.reference_id"},
+        {"type": "missing_event_evidence", "loc": "evidence"},
+        {"type": "missing_event_evidence", "loc": "causal_chain.0.evidence"},
     ]
     assert "invented-id" not in json.dumps(logger.events)
 
