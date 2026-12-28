@@ -59,6 +59,15 @@ def test_deploys_the_newest_main_and_rolls_back(server: tuple[Path, Path, dict[s
     assert _shop(env, "rollback", "main").stdout == "rollback 0.0.0.0\n"
 
 
+def test_an_old_commit_is_deployed_with_the_newest_tool(server: tuple[Path, Path, dict[str, str]]) -> None:
+    origin, _, env = server
+    oldest = _git(origin, "rev-parse", "HEAD")
+    tool = origin / "examples" / "microservices-lab" / "scripts" / "deploy.py"
+    tool.write_text("import sys; print('newest tool', *sys.argv[1:])", encoding="utf-8")
+    _git(origin, "commit", "-qam", "improve the tool")
+    assert _shop(env, "deploy", oldest).stdout == f"newest tool deploy {oldest}\n"
+
+
 def test_refuses_a_commit_that_is_not_on_main(server: tuple[Path, Path, dict[str, str]]) -> None:
     origin, _, env = server
     _git(origin, "checkout", "-qb", "unreviewed")
