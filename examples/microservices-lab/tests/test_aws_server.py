@@ -57,6 +57,7 @@ def test_deploys_the_newest_main_and_rolls_back(server: tuple[Path, Path, dict[s
     newest = _git(origin, "rev-parse", "HEAD")
     assert _shop(env, "deploy", "main").stdout == f"deploy {newest} 0.0.0.0\n"
     assert _shop(env, "rollback", "main").stdout == "rollback 0.0.0.0\n"
+    assert _shop(env, "rollback", "a" * 40).stdout == f"rollback {'a' * 40} 0.0.0.0\n"
 
 
 def test_an_old_commit_is_deployed_with_the_newest_tool(server: tuple[Path, Path, dict[str, str]]) -> None:

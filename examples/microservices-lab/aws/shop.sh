@@ -2,7 +2,7 @@
 # The shop on AWS, one command each:
 #   ./shop.sh up                 create everything (Terraform shows the plan and asks first)
 #   ./shop.sh deploy [commit]    run the latest main, or one commit from it
-#   ./shop.sh rollback           return to the previous working version
+#   ./shop.sh rollback [commit]  return to the previous working version, only if this commit is running
 #   ./shop.sh history            print every change record
 #   ./shop.sh watch              start a RootTrace analysis by itself whenever orders fail on AWS
 #   ./shop.sh down               delete everything, including saved orders (asks first)

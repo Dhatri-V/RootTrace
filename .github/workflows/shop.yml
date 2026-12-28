@@ -49,5 +49,7 @@ jobs:
       - name: Run on the server and keep the change record
         shell: bash
         run: |
-          examples/microservices-lab/aws/shop.sh "$ACTION" "$GITHUB_SHA" | tee record.json
+          commit=main
+          [ "$ACTION" = deploy ] && commit="$GITHUB_SHA"
+          examples/microservices-lab/aws/shop.sh "$ACTION" "$commit" | tee record.json
           { echo '```json'; cat record.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

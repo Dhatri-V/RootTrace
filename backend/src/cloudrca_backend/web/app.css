@@ -224,6 +224,7 @@ div.root .review-actions { margin-top: 14px; }
 .alt-hypothesis-row { display: grid; gap: 8px; }
 .alt-hypothesis-text { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .alert { display: flex; gap: 12px; border-radius: 8px; padding: 12px 16px; border: 1px solid; }
+.alert[hidden] { display: none; }
 .alert svg { width: 18px; height: 18px; flex: none; margin-top: 3px; }
 .alert.warn { border-color: var(--warn); background: var(--warn-soft); } .alert.warn svg { color: var(--warn); }
 .alert.info { border-color: var(--link); background: var(--accent-soft); } .alert.info svg { color: var(--link); }
