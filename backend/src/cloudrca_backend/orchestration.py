@@ -1,8 +1,9 @@
-"""Deterministic, sequential orchestration for the A1/A2/A3 specialists."""
+"""Orchestration for the A1/A2/A3 specialists: they run at the same time, and results keep a fixed order."""
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from enum import StrEnum
 from typing import Protocol
 
@@ -213,11 +214,16 @@ class SpecialistOrchestrator:
 
     def run(self, batch: AnalysisBatch, *, replay_of_run_id: str | None = None) -> SpecialistWorkflowResult:
         partitions = self._partitions(batch)
-        executions = tuple(
-            self._cancelled_execution(layer) if self._cancelled() else self._execute(layer, partitions[layer], batch.trace_id)
-            for layer in LAYER_ORDER
-            if layer in partitions
-        )
+        layers = [layer for layer in LAYER_ORDER if layer in partitions]
+
+        def execute(layer: Layer) -> SpecialistExecution:
+            if self._cancelled():
+                return self._cancelled_execution(layer)
+            return self._execute(layer, partitions[layer], batch.trace_id)
+
+        # Each specialist mostly waits for its own model call; map() returns results in layer order, not finish order.
+        with ThreadPoolExecutor(max_workers=max(1, len(layers)), thread_name_prefix="specialist") as pool:
+            executions = tuple(pool.map(execute, layers))
         result = SpecialistWorkflowResult(
             run_id=batch.run_id,
             session_id=batch.session_id,
