@@ -6,12 +6,13 @@ import enum
 import hashlib
 import json
 import os
+import re
 import shutil
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 from uuid import uuid4
 
 import structlog
@@ -48,7 +49,7 @@ from .live_intake import MAX_BATCH_BYTES, MAX_BATCH_RECORDS, LiveIntake, app_for
 from .similar_incidents import compare, could_match
 
 logger = structlog.get_logger(__name__)
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 SIMILAR_CANDIDATES, SIMILAR_LIMIT = 50, 3
 
 
@@ -141,6 +142,32 @@ class Page(BaseModel):
     limit: int
 
 
+class ReviewDecisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    target: str = Field(min_length=1, max_length=500)
+    reviewer_name: str = Field(min_length=1, max_length=100)
+    decision: Literal["accepted", "rejected", "approved"]
+
+
+class ReviewDecision(BaseModel):
+    id: str
+    incident_id: str
+    target: str
+    reviewer_name: str
+    decision: str
+    timestamp: datetime
+
+
+class TargetReviews(BaseModel):
+    latest: ReviewDecision | None = None
+    history: list[ReviewDecision]
+
+
+class IncidentReviews(BaseModel):
+    incident_id: str
+    targets: dict[str, TargetReviews]
+
+
 @dataclass(frozen=True)
 class AnalysisResult:
     status: JobStatus = JobStatus.COMPLETED
@@ -187,6 +214,15 @@ requests_table = Table(
     Column("idempotency_key", Text, primary_key=True), Column("dataset_id", Text, nullable=False),
     Column("job_id", Text, nullable=False),
 )
+incident_reviews_table = Table(
+    "incident_reviews", metadata,
+    Column("id", Text, primary_key=True),
+    Column("incident_id", Text, nullable=False),
+    Column("target", Text, nullable=False),
+    Column("reviewer_name", Text, nullable=False),
+    Column("decision", Text, nullable=False),
+    Column("created_at", Text, nullable=False),
+)
 
 
 def database_engine(database: Path | str) -> Engine:
@@ -225,6 +261,119 @@ class JobRepository:
         with self.engine.begin() as connection:
             if connection.execute(select(schema_versions.c.version).where(schema_versions.c.version == SCHEMA_VERSION)).first() is None:
                 connection.execute(insert(schema_versions).values(version=SCHEMA_VERSION))
+
+    @staticmethod
+    def _review(row: Row[Any]) -> ReviewDecision:
+        return ReviewDecision(
+            id=str(row.id),
+            incident_id=str(row.incident_id),
+            target=str(row.target),
+            reviewer_name=str(row.reviewer_name),
+            decision=str(row.decision),
+            timestamp=datetime.fromisoformat(str(row.created_at)),
+        )
+
+    def save_review(self, incident_id: str, target: str, reviewer_name: str, decision: str) -> ReviewDecision:
+        incident = self.artifact(ArtifactKind.INCIDENT, incident_id)
+        if incident is None:
+            raise KeyError("incident not found")
+        valid_target = target == "root" or re.fullmatch(r"alt-(0|[1-9][0-9]*)", target) or re.fullmatch(
+            r"fix-[0-9a-f]{8}-[0-9a-f]{8}-[0-9]+", target
+        )
+        if not target or len(target) > 500 or target.strip() != target or any(char in target for char in "\r\n") or not valid_target:
+            raise ValueError("invalid review target")
+        reports = [item for item in self.artifacts(incident.job_id) if item.kind is ArtifactKind.REPORT and item.payload.get("incident_id") == incident.payload.get("incident_id")]
+        if not reports:
+            raise ValueError("incident report not found")
+        report = reports[0].payload
+        if target == "root":
+            pass
+        elif target.startswith("alt-"):
+            index = int(target.removeprefix("alt-"))
+            alternatives = report.get("alternative_hypotheses")
+            if not isinstance(alternatives, list) or index >= len(alternatives):
+                raise ValueError("review target not found")
+        else:
+            remediations = report.get("remediations")
+            if not isinstance(remediations, list):
+                raise ValueError("review target not found")
+            occurrences: dict[str, int] = {}
+            valid_fix_targets: set[str] = set()
+            for remediation in remediations:
+                if not isinstance(remediation, dict):
+                    continue
+                def signature_value(value: object) -> object:
+                    return "" if value is None else value
+
+                signature = json.dumps([
+                    signature_value(remediation.get("kind")),
+                    signature_value(remediation.get("layer")),
+                    signature_value(remediation.get("action")),
+                    signature_value(remediation.get("rationale")),
+                ], ensure_ascii=False, separators=(",", ":"))
+                occurrence = occurrences.get(signature, 0)
+                occurrences[signature] = occurrence + 1
+                hash_a = 0x811C9DC5
+                hash_b = 0x9E3779B9
+                units: list[int] = []
+                for character in signature:
+                    codepoint = ord(character)
+                    if codepoint > 0xFFFF:
+                        codepoint -= 0x10000
+                        units.extend((0xD800 + (codepoint >> 10), 0xDC00 + (codepoint & 0x3FF)))
+                    else:
+                        units.append(codepoint)
+                for index, unit in enumerate(units):
+                    hash_a ^= unit
+                    hash_a = (hash_a * 0x01000193) & 0xFFFFFFFF
+                    hash_b ^= unit + index
+                    hash_b = (hash_b * 0x85EBCA6B) & 0xFFFFFFFF
+                valid_fix_targets.add(f"fix-{hash_a:08x}-{hash_b:08x}-{occurrence}")
+            if target not in valid_fix_targets:
+                raise ValueError("review target not found")
+        reviewer_name = reviewer_name.strip()
+        if not reviewer_name or len(reviewer_name) > 100 or any(char in reviewer_name for char in "\r\n"):
+            raise ValueError("invalid reviewer name")
+        if decision not in {"accepted", "rejected", "approved", "cleared"}:
+            raise ValueError("invalid review decision")
+        normalized = "accepted" if decision == "approved" else decision
+        review_id = str(uuid4())
+        timestamp = datetime.now(UTC).isoformat()
+        with self.engine.begin() as connection:
+            connection.execute(insert(incident_reviews_table).values(
+                id=review_id,
+                incident_id=incident_id,
+                target=target,
+                reviewer_name=reviewer_name,
+                decision=normalized,
+                created_at=timestamp,
+            ))
+        return ReviewDecision(
+            id=review_id,
+            incident_id=incident_id,
+            target=target,
+            reviewer_name=reviewer_name,
+            decision=normalized,
+            timestamp=datetime.fromisoformat(timestamp),
+        )
+
+    def incident_reviews(self, incident_id: str) -> dict[str, TargetReviews]:
+        if self.artifact(ArtifactKind.INCIDENT, incident_id) is None:
+            raise KeyError("incident not found")
+        with self.engine.connect() as connection:
+            rows = connection.execute(
+                select(incident_reviews_table)
+                .where(incident_reviews_table.c.incident_id == incident_id)
+                .order_by(incident_reviews_table.c.created_at.desc(), incident_reviews_table.c.id.desc())
+            ).all()
+        history_by_target: dict[str, list[ReviewDecision]] = {}
+        for row in rows:
+            history_by_target.setdefault(str(row.target), []).append(self._review(row))
+        targets: dict[str, TargetReviews] = {}
+        for target, history in history_by_target.items():
+            latest = history[0] if history and history[0].decision != "cleared" else None
+            targets[target] = TargetReviews(latest=latest, history=history)
+        return targets
 
     def create(self, payload: dict[str, object]) -> Job:
         now, job_id = datetime.now(UTC), str(uuid4())
@@ -672,6 +821,36 @@ def create_app(
                     score=match.score, layers=match.layers, components=match.components, signals=match.signals,
                 )
         return tuple(sorted(matches.values(), key=lambda item: -item.score)[:SIMILAR_LIMIT])
+    @app.get("/api/v1/incidents/{incident_id}/reviews", response_model=IncidentReviews)
+    def incident_reviews(incident_id: str) -> IncidentReviews:
+        try:
+            targets = repository.incident_reviews(incident_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="incident not found") from None
+        return IncidentReviews(incident_id=incident_id, targets=targets)
+
+    @app.post("/api/v1/incidents/{incident_id}/reviews", status_code=201, response_model=ReviewDecision)
+    def save_incident_review(incident_id: str, request: ReviewDecisionRequest) -> ReviewDecision:
+        try:
+            return repository.save_review(
+                incident_id,
+                request.target,
+                request.reviewer_name,
+                request.decision,
+            )
+        except KeyError:
+            raise HTTPException(status_code=404, detail="incident not found") from None
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from None
+
+    @app.delete("/api/v1/incidents/{incident_id}/reviews", status_code=201, response_model=ReviewDecision)
+    def clear_incident_review(incident_id: str, target: str, reviewer_name: str) -> ReviewDecision:
+        try:
+            return repository.save_review(incident_id, target, reviewer_name, "cleared")
+        except KeyError:
+            raise HTTPException(status_code=404, detail="incident not found") from None
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from None
 
     @app.get("/api/v1/findings", response_model=Page)
     def list_findings(offset: int = 0, limit: int = 50) -> Page:
