@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,20 @@ def test_api_serves_the_browser_console(tmp_path: Path) -> None:
                           ("app.js", "Frozen until the critical incident is acknowledged"), ("app.css", ".critical-banner")):
         assert marker in client.get(f"/ui/{asset}").text
     assert client.get("/healthz").json() == {"status": "ok"}
+
+
+def test_saved_example_is_complete_labelled_and_needs_no_ai(tmp_path: Path) -> None:
+    client = TestClient(create_app(tmp_path / "jobs.sqlite3"))
+    example = json.loads(client.get("/ui/example.json").text)
+    incident, artifacts = example["incident"], example["artifacts"]
+    assert incident["payload"]["analysis_outcome"] == "rca_reported" and example["analyzed_at"]
+    report = next(a["payload"] for a in artifacts if a["kind"] == "report")
+    assert report["incident_id"] == incident["payload"]["incident_id"] and report["runtime"]["model"]
+    event_ids = {a["payload"]["event_id"] for a in artifacts if a["kind"] == "event"}
+    assert set(incident["payload"]["event_ids"]) <= event_ids
+    script = client.get("/ui/app.js").text
+    assert "Saved example, not a live analysis" in script and 'href="#/incidents/example"' in script
+    assert client.get("/api/v1/incidents").json()["total"] == 0  # viewing it never adds a fake incident
 
 
 def test_browser_console_includes_severity_and_business_impact_summary(tmp_path: Path) -> None:
