@@ -1,0 +1,11 @@
+{
+  "scenario_id": "splitwise_vm_pressure",
+  "description": "VM CPU saturation and resource pressure precede slow database writes and lock errors.",
+  "synthetic": true,
+  "dataset": "splitwise_vm_pressure.jsonl",
+  "expected": {
+    "layer": "vm_guest_os",
+    "component_id": "i-synthetic-vm-pressure",
+    "cause": "VM CPU saturation and low available memory slow SQLite operations; the database lock is a downstream symptom."
+  }
+}

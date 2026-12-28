@@ -1,0 +1,11 @@
+{
+  "scenario_id": "database_corruption",
+  "description": "SQLite reports a malformed database image while host resources and request load are normal.",
+  "synthetic": true,
+  "dataset": "database_corruption.jsonl",
+  "expected": {
+    "layer": "database",
+    "component_id": "splitwise-sqlite",
+    "cause": "SQLite database corruption causes query failures; the VM and workload remain within baseline."
+  }
+}

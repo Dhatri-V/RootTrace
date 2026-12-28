@@ -1,0 +1,12 @@
+/.venv/
+/data/
+/exports/
+/logs/
+*.db
+*.sqlite
+*.sqlite3
+*.db-*
+*.sqlite-*
+*.sqlite3-*
+__pycache__/
+*.py[cod]

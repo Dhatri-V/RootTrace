@@ -1,0 +1,11 @@
+{
+  "scenario_id": "vm_disk_exhaustion",
+  "description": "VM free disk collapses before SQLite writes fail with no-space errors.",
+  "synthetic": true,
+  "dataset": "vm_disk_exhaustion.jsonl",
+  "expected": {
+    "layer": "vm_guest_os",
+    "component_id": "i-synthetic-disk-full",
+    "cause": "VM disk exhaustion prevents SQLite from writing; the database failure is a downstream symptom."
+  }
+}

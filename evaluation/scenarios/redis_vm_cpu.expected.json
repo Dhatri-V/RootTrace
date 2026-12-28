@@ -1,0 +1,11 @@
+{
+  "scenario_id": "redis_vm_cpu",
+  "description": "Guest CPU saturation precedes Redis latency and client timeouts.",
+  "synthetic": true,
+  "dataset": "redis_vm_cpu.jsonl",
+  "expected": {
+    "layer": "vm_guest_os",
+    "component_id": "vm-worker-08",
+    "cause": "CPU saturation on the VM starves the Redis pod running on it."
+  }
+}
