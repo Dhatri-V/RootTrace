@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -14,7 +16,10 @@ from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 from cloudrca_backend.api import ArtifactKind
+from cloudrca_backend.main_rca_agent import load_main_rca_runtime_config
 from cloudrca_backend.pipeline import build_production_pipeline
+from cloudrca_backend.settings import SettingsError, load_settings
+from cloudrca_backend.specialist_runtime import load_specialist_runtime_config
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SCENARIOS = ROOT / "evaluation" / "scenarios"
@@ -69,12 +74,26 @@ def _failure(message: str, started: float) -> Diagnosis:
     return Diagnosis(elapsed_seconds=time.perf_counter() - started, failure=message)
 
 
+def roottrace_configuration_error(environ: Mapping[str, str]) -> str | None:
+    """Validate local runtime settings without making provider requests."""
+    try:
+        settings = load_settings(environ)
+        load_specialist_runtime_config(settings, environ)
+        load_main_rca_runtime_config(settings, environ)
+        if shutil.which(settings.jcode_binary) is None:
+            return f"JCode executable not found: {settings.jcode_binary}. Install JCode or set CLOUDRCA_JCODE_BINARY."
+        routing_config = Path(environ.get("CLOUDRCA_ROUTING_CONFIG", str(DEFAULT_ROUTING))).expanduser()
+        if not routing_config.is_file():
+            return f"Routing configuration not found: {routing_config}. Set CLOUDRCA_ROUTING_CONFIG to a valid file."
+    except SettingsError as exc:
+        return str(exc)
+    return None
+
+
 def run_roottrace(scenario: Scenario, environ: dict[str, str] | None = None) -> Diagnosis:
     started = time.perf_counter()
     values = dict(os.environ if environ is None else environ)
     values.setdefault("CLOUDRCA_ROUTING_CONFIG", str(DEFAULT_ROUTING))
-    # Both sides must use the named model, so a quota error counts as a failure here instead of switching models.
-    values["CLOUDRCA_MAIN_RCA_FALLBACK"] = "off"
 
     def loader(dataset_id: str) -> tuple[str, bytes] | None:
         if dataset_id == scenario.name:
@@ -83,14 +102,18 @@ def run_roottrace(scenario: Scenario, environ: dict[str, str] | None = None) -> 
 
     try:
         result = build_production_pipeline(loader, values)({"dataset_id": scenario.name})
+    except (SettingsError, FileNotFoundError) as exc:
+        return _failure(f"RootTrace configuration/runtime unavailable: {exc}", started)
     except Exception as exc:
-        return _failure(f"RootTrace run failed ({type(exc).__name__})", started)
+        return _failure(f"RootTrace pipeline failed ({type(exc).__name__})", started)
     reports = [payload for kind, payload in result.artifacts if kind is ArtifactKind.REPORT]
     if not reports:
         incidents = [payload for kind, payload in result.artifacts if kind is ArtifactKind.INCIDENT]
         outcomes = sorted({str(item.get("analysis_outcome", "unknown")) for item in incidents})
-        reason = result.error or f"no RCA report (job status: {result.status.value}; outcomes: {', '.join(outcomes) or 'none'})"
-        return _failure(f"RootTrace: {reason}", started)
+        reason = f"no RCA report (job status: {result.status.value}; outcomes: {', '.join(outcomes) or 'none'})"
+        if result.error:
+            reason += f"; {result.error}"
+        return _failure(f"RootTrace provider/pipeline failure: {reason}", started)
 
     report = reports[0]
     component = report.get("root_cause_component")
@@ -138,12 +161,13 @@ def run_gemini_baseline(
     model: str,
     timeout: float,
     *,
+    api_key_env: str = "GEMINI_API_KEY",
     rate_limit_retries: int = 2,
     retry_backoff_seconds: float = 15.0,
 ) -> Diagnosis:
     started = time.perf_counter()
     if not api_key:
-        return _failure("GEMINI_API_KEY is not configured", started)
+        return _failure(f"{api_key_env} is not configured", started)
     prompt = (
         "Diagnose the most likely faulty component from these raw logs. Do not use tools or external context. "
         "Return only JSON with string fields layer, component_id, and cause. "
@@ -193,12 +217,14 @@ def run_gemini_baselines(
     model: str,
     timeout: float,
     request_interval_seconds: float,
+    *,
+    api_key_env: str = "GEMINI_API_KEY",
 ) -> list[Diagnosis]:
     results: list[Diagnosis] = []
     for index, scenario in enumerate(scenarios):
         if api_key and index and request_interval_seconds > 0:
             time.sleep(request_interval_seconds)
-        results.append(run_gemini_baseline(scenario, api_key, model, timeout))
+        results.append(run_gemini_baseline(scenario, api_key, model, timeout, api_key_env=api_key_env))
     return results
 
 
@@ -252,24 +278,37 @@ def render_table(
     return "\n".join(rows)
 
 
-def main() -> int:
+def main(argv: list[str] | None = None, environ: Mapping[str, str] | None = None) -> int:
+    values = dict(os.environ if environ is None else environ)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", default=os.environ.get("GEMINI_MODEL", "gemini-2.5-flash"))
+    parser.add_argument("--gemini-model", "--model", dest="model", default=values.get("GEMINI_MODEL", "gemini-2.5-flash"))
+    parser.add_argument(
+        "--gemini-api-key-env",
+        default=values.get("GEMINI_API_KEY_ENV", "GEMINI_API_KEY"),
+        help="environment variable containing the Gemini key (default: GEMINI_API_KEY)",
+    )
     parser.add_argument("--timeout", type=float, default=120.0)
     parser.add_argument("--scenarios-dir", type=Path, default=DEFAULT_SCENARIOS)
     parser.add_argument("--request-interval-seconds", type=float, default=6.0)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     scenarios = load_scenarios(args.scenarios_dir)
-    roottrace = [run_roottrace(scenario) for scenario in scenarios]
+    roottrace_error = roottrace_configuration_error(values)
+    roottrace = (
+        [Diagnosis(failure=f"RootTrace configuration unavailable: {roottrace_error}") for _ in scenarios]
+        if roottrace_error
+        else [run_roottrace(scenario, values) for scenario in scenarios]
+    )
+    api_key = values.get(args.gemini_api_key_env)
     baseline = run_gemini_baselines(
         scenarios,
-        os.environ.get("GEMINI_API_KEY"),
+        api_key,
         args.model,
         args.timeout,
         args.request_interval_seconds,
+        api_key_env=args.gemini_api_key_env,
     )
     print(render_table(scenarios, roottrace, baseline))
-    return 0
+    return 1 if any(item.failure for item in (*roottrace, *baseline)) else 0
 
 
 if __name__ == "__main__":

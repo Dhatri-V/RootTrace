@@ -101,6 +101,42 @@ Run the deterministic evaluation coverage scorecard with:
 
 The scorecard reports which pipeline stages have deterministic fixture coverage. It deliberately does **not** claim root-cause accuracy, precision, recall, F1, live-provider latency, or model-token cost: there is no end-to-end labeled RCA ground truth in the repository and CI does not call live providers. Do not present those metrics without collecting the required labeled data and measurements.
 
+### Live RootTrace vs Gemini evaluation
+
+The separate live comparison uses the 15 synthetic, labeled scenarios in `evaluation/scenarios/`. It makes real model
+calls and is not part of the test suite. No live result is claimed until both providers return diagnoses for all
+scenarios. Missing credentials/runtime are reported as setup failures, not model misses.
+
+1. Install and start the JCode CLI (`jcode` must be on `PATH`, or set `CLOUDRCA_JCODE_BINARY` to its executable).
+   Start a local OpenAI-compatible Qwen service (the sample config expects Ollama at
+   `http://localhost:11434/v1`) and install the exact Qwen model named by `CLOUDRCA_QWEN_MODEL`.
+2. Copy `.env.example` to `.env`. Keep the sample OpenRouter main-RCA model ending in `:free`, and configure an
+   OpenRouter API key with a **$0 credit limit**; alternatively, use a local OpenAI-compatible main-RCA server.
+   Never select a paid model or enable paid fallback. The API key belongs only in the gitignored `.env`, under the
+   variable named by `CLOUDRCA_GLM_API_KEY_ENV`.
+3. Configure `GEMINI_API_KEY` in `.env` using a Gemini key whose project has free-tier quota available. The runner
+   defaults to `gemini-2.5-flash`; `GEMINI_MODEL` and `GEMINI_API_KEY_ENV` can select another eligible model/key
+   environment-variable name. Do not enable billing or use a paid quota. Free quota availability and limits are
+   controlled by the provider and can change.
+4. Export the environment in the shell where the run will execute and invoke the runner:
+
+   ```bash
+   set -a; source .env; set +a
+   .venv/bin/uv run python scripts/evaluate_vs_baseline.py
+   ```
+
+   On PowerShell, set the same `.env` values in the process environment before running:
+
+   ```powershell
+   .venv\Scripts\python.exe scripts\evaluate_vs_baseline.py
+   ```
+
+   Optional flags include `--gemini-model`, `--gemini-api-key-env`, `--timeout`, `--request-interval-seconds`, and
+   `--scenarios-dir`. The default makes one Gemini request per scenario, spaced six seconds apart, with bounded 429
+   retries. Stop if free-tier quota is exhausted; do not retry using paid service. A nonzero exit means at least one
+   provider failed or was not configured. The printed table retains the per-scenario failures and does not turn them
+   into predictions or aggregate accuracy scores.
+
 ## Limitations
 
 - Input is uploaded data, not a live CloudWatch/AWS integration.

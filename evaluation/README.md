@@ -17,7 +17,7 @@ from the structured service logs using `scripts/collect_jsonl.py`; the exported 
 normalizer. They are genuine local executions of a deliberately synthetic application, not production incidents.
 The expected labels for those runs come from the specific fault command and the lab's documented underlying cause.
 
-### Provider run status (2026-12-28)
+### Prior blocked attempt (2026-12-28)
 
 The evaluation command was run across all 15 scenarios with provider credentials and RootTrace runtime settings
 explicitly unset. It produced no model answers and made no provider requests. Each RootTrace job failed before model
@@ -47,21 +47,40 @@ failures observed were:
 | `splitwise_write_concurrency` | `application` / `splitwise-api` | Blocked: runtime settings absent | Blocked: API key absent; no request |
 | `vm_disk_exhaustion` | `vm_guest_os` / `i-synthetic-disk-full` | Blocked: runtime settings absent | Blocked: API key absent; no request |
 
-This run does **not** satisfy the live accuracy comparison. To collect actual predictions, configure RootTrace with
-providers/models that are confirmed to be free-tier-only, and set `GEMINI_API_KEY` for an available free-tier
-Gemini quota. Confirm both configurations cannot incur charges before running; do not switch to a paid model or
-quota. Then run all scenarios:
+This attempt does **not** satisfy the live accuracy comparison and reports no model results. The runner now checks
+RootTrace runtime settings and credentials before starting any scenario and reports missing settings directly. It
+cannot verify provider reachability or pricing without making model calls. Configure only providers/models with a
+confirmed zero-cost path before running; never enable paid billing or fallback.
+
+RootTrace settings are read from the process environment. The required settings are `CLOUDRCA_PROFILE`,
+`CLOUDRCA_DATA_DIR`, `CLOUDRCA_KNOWLEDGE_DIR`, `CLOUDRCA_JCODE_BINARY`, `CLOUDRCA_QWEN_PROVIDER_PROFILE`,
+`CLOUDRCA_QWEN_BASE_URL`, `CLOUDRCA_QWEN_MODEL`, `CLOUDRCA_GLM_PROVIDER_PROFILE`, `CLOUDRCA_GLM_BASE_URL`, and
+`CLOUDRCA_GLM_MODEL`. If a remote provider needs a key, set its `*_API_KEY_ENV` setting to the key's environment
+variable name and export that key itself. JCode must be installed and reachable, the routing config must exist, and
+the configured endpoints/models must be usable. The checked-in `.env.example` selects local Ollama Qwen and the
+OpenRouter `:free` main-RCA model; its OpenRouter credential should have a $0 credit limit. For Gemini, set
+`GEMINI_API_KEY` (or configure `GEMINI_API_KEY_ENV` to name another environment variable) for an available
+free-tier Gemini quota. The default model is `gemini-2.5-flash`.
+
+From the repository root, copy `.env.example` to `.env`, edit the provider/model settings for the available
+zero-cost runtime, then export it and run:
 
 ```bash
+cp .env.example .env
+# Edit .env; keep credentials only in this ignored file.
+set -a; source .env; set +a
 .venv/bin/uv run python scripts/evaluate_vs_baseline.py
 ```
 
-The script prints every scenario, including incorrect predictions and provider failures. It makes one plain Gemini
-request per scenario; the baseline gets only raw JSONL and asks for JSON, without RootTrace tools, specialist agents,
-routing logic, or evidence checks. Gemini defaults to `gemini-2.5-flash` and can be changed with `GEMINI_MODEL` or
-`--model`. Requests are spaced by six seconds by default and HTTP 429 retries are bounded; rate limits may still block
-the run. RootTrace timings cover its end-to-end pipeline while Gemini timings cover one request, so they are observed
-latencies rather than equivalent compute budgets. RootTrace report artifacts do not currently expose token counts.
+The portable equivalent on another machine is to install Python 3.12/uv, run the README installation commands,
+install JCode and the configured local model/service (or configure a confirmed free-tier OpenAI-compatible provider),
+set the same environment variables in that machine's process environment, and run the evaluation command above.
+Do not pass credentials as command-line arguments. The runner prints every scenario, including provider failures, and
+returns a nonzero exit code if any scenario failed on either side. Each successful Gemini baseline call receives only
+raw JSONL and asks for JSON, without RootTrace tools, specialist agents, routing logic, or evidence checks. Requests
+are spaced by six seconds by default; 429 retries are bounded. RootTrace timings cover its end-to-end pipeline while
+Gemini timings cover one request, so they are not equivalent compute budgets. RootTrace report artifacts do not
+currently expose token counts.
 
 ### Reproducing the lab samples
 

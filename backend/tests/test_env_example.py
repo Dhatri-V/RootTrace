@@ -29,3 +29,10 @@ def test_default_openrouter_main_rca_model_is_free() -> None:
     assert settings["CLOUDRCA_GLM_MODEL"].endswith(":free")
     assert settings["CLOUDRCA_GLM_API_KEY_ENV"] == "OPENROUTER_API_KEY"
     assert "OPENROUTER_API_KEY" not in settings, "keys belong in .env, never in .env.example"
+
+
+def test_gemini_evaluation_credentials_are_named_but_not_committed() -> None:
+    settings = example_settings()
+    assert settings["GEMINI_MODEL"] == "gemini-2.5-flash"
+    assert settings["GEMINI_API_KEY_ENV"] == "GEMINI_API_KEY"
+    assert settings["GEMINI_API_KEY"] == ""

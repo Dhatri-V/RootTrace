@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from typing import Any
 from urllib.error import HTTPError
 
@@ -79,6 +80,85 @@ def test_gemini_without_credentials_records_failure_without_request(monkeypatch:
 
     assert result.failure == "GEMINI_API_KEY is not configured"
     assert result.input_tokens is None and result.output_tokens is None
+
+
+def test_roottrace_configuration_error_names_missing_runtime_settings() -> None:
+    error = evaluation.roottrace_configuration_error({})
+
+    assert error is not None
+    assert "CLOUDRCA_PROFILE" in error
+    assert "CLOUDRCA_JCODE_BINARY" in error
+
+
+def test_roottrace_configuration_error_reports_missing_jcode(monkeypatch: Any) -> None:
+    environ = {
+        "CLOUDRCA_PROFILE": "development",
+        "CLOUDRCA_DATA_DIR": "./data",
+        "CLOUDRCA_KNOWLEDGE_DIR": "./knowledge",
+        "CLOUDRCA_JCODE_BINARY": "jcode",
+        "CLOUDRCA_QWEN_PROVIDER_PROFILE": "cloudrca-qwen",
+        "CLOUDRCA_QWEN_BASE_URL": "http://localhost:11434/v1",
+        "CLOUDRCA_QWEN_MODEL": "qwen3",
+        "CLOUDRCA_GLM_PROVIDER_PROFILE": "cloudrca-openrouter",
+        "CLOUDRCA_GLM_BASE_URL": "https://openrouter.ai/api/v1",
+        "CLOUDRCA_GLM_MODEL": "provider-free-model",
+        "CLOUDRCA_GLM_API_KEY_ENV": "OPENROUTER_API_KEY",
+        "OPENROUTER_API_KEY": "test-key",
+    }
+    monkeypatch.setattr(evaluation.shutil, "which", lambda _: None)
+
+    error = evaluation.roottrace_configuration_error(environ)
+
+    assert error == "JCode executable not found: jcode. Install JCode or set CLOUDRCA_JCODE_BINARY."
+
+
+def test_roottrace_configuration_error_names_missing_provider_credential(monkeypatch: Any) -> None:
+    environ = {
+        "CLOUDRCA_PROFILE": "development",
+        "CLOUDRCA_DATA_DIR": "./data",
+        "CLOUDRCA_KNOWLEDGE_DIR": "./knowledge",
+        "CLOUDRCA_JCODE_BINARY": "jcode",
+        "CLOUDRCA_QWEN_PROVIDER_PROFILE": "cloudrca-qwen",
+        "CLOUDRCA_QWEN_BASE_URL": "http://localhost:11434/v1",
+        "CLOUDRCA_QWEN_MODEL": "qwen3",
+        "CLOUDRCA_GLM_PROVIDER_PROFILE": "cloudrca-openrouter",
+        "CLOUDRCA_GLM_BASE_URL": "https://openrouter.ai/api/v1",
+        "CLOUDRCA_GLM_MODEL": "provider-free-model",
+        "CLOUDRCA_GLM_API_KEY_ENV": "OPENROUTER_API_KEY",
+    }
+    monkeypatch.setattr(evaluation.shutil, "which", lambda _: "/usr/bin/jcode")
+
+    error = evaluation.roottrace_configuration_error(environ)
+
+    assert error == "Missing provider credential environment variable: OPENROUTER_API_KEY"
+
+
+def test_roottrace_provider_failure_is_reported_without_claiming_a_prediction(monkeypatch: Any) -> None:
+    failed_result = SimpleNamespace(
+        artifacts=[(evaluation.ArtifactKind.INCIDENT, {"analysis_outcome": "specialist_failed"})],
+        status=SimpleNamespace(value="failed"),
+        error="no incident could be analyzed; see incident analysis outcomes",
+    )
+    monkeypatch.setattr(evaluation, "build_production_pipeline", lambda *_: lambda __: failed_result)
+
+    diagnosis = evaluation.run_roottrace(evaluation.load_scenarios()[0], {})
+
+    assert diagnosis.layer is None and diagnosis.component is None
+    assert diagnosis.failure is not None
+    assert "provider/pipeline failure" in diagnosis.failure
+    assert "specialist_failed" in diagnosis.failure
+
+
+def test_gemini_provider_http_failure_is_reported(monkeypatch: Any) -> None:
+    def unavailable(*_: object, **__: object) -> None:
+        raise HTTPError("https://example.test", 503, "unavailable", {}, None)
+
+    monkeypatch.setattr(evaluation, "urlopen", unavailable)
+
+    result = evaluation.run_gemini_baseline(evaluation.load_scenarios()[0], "test-key", "gemini-test", 1)
+
+    assert result.failure == "Gemini API returned HTTP 503"
+    assert result.layer is None and result.component is None
 
 
 def test_gemini_retries_rate_limits_after_retry_after(monkeypatch: Any) -> None:
@@ -163,7 +243,7 @@ def test_gemini_scenario_requests_are_spaced(monkeypatch: Any) -> None:
     monkeypatch.setattr(
         evaluation,
         "run_gemini_baseline",
-        lambda scenario, *_: evaluation.Diagnosis(layer=scenario.expected_layer),
+        lambda scenario, *_, **__: evaluation.Diagnosis(layer=scenario.expected_layer),
     )
 
     results = evaluation.run_gemini_baselines(scenarios, "test-key", "gemini-test", 10, 6)
@@ -209,3 +289,89 @@ def test_roottrace_extracts_top_one_report(monkeypatch: Any) -> None:
     assert diagnosis.layer == scenario.expected_layer
     assert diagnosis.component == scenario.expected_component
     assert diagnosis.failure is None
+
+
+def test_main_runs_both_providers_for_every_scenario_when_configured(monkeypatch: Any, capsys: Any) -> None:
+    scenarios = evaluation.load_scenarios()
+    roottrace_calls: list[str] = []
+    gemini_calls: list[str] = []
+    monkeypatch.setattr(evaluation, "roottrace_configuration_error", lambda _: None)
+
+    def roottrace(scenario: evaluation.Scenario, _: dict[str, str]) -> evaluation.Diagnosis:
+        roottrace_calls.append(scenario.name)
+        return evaluation.Diagnosis(layer=scenario.expected_layer, component=scenario.expected_component)
+
+    def gemini(
+        received: list[evaluation.Scenario],
+        api_key: str | None,
+        model: str,
+        timeout: float,
+        interval: float,
+        *,
+        api_key_env: str,
+    ) -> list[evaluation.Diagnosis]:
+        assert api_key == "test-key"
+        assert model == "gemini-free-test"
+        assert api_key_env == "GEMINI_TEST_KEY"
+        gemini_calls.extend(scenario.name for scenario in received)
+        return [
+            evaluation.Diagnosis(layer=scenario.expected_layer, component=scenario.expected_component)
+            for scenario in received
+        ]
+
+    monkeypatch.setattr(evaluation, "run_roottrace", roottrace)
+    monkeypatch.setattr(evaluation, "run_gemini_baselines", gemini)
+
+    result = evaluation.main(
+        [],
+        {
+            "GEMINI_TEST_KEY": "test-key",
+            "GEMINI_API_KEY_ENV": "GEMINI_TEST_KEY",
+            "GEMINI_MODEL": "gemini-free-test",
+        },
+    )
+
+    assert result == 0
+    assert roottrace_calls == [scenario.name for scenario in scenarios]
+    assert gemini_calls == [scenario.name for scenario in scenarios]
+    output = capsys.readouterr().out
+    assert all(f"| {scenario.name} |" in output for scenario in scenarios)
+
+
+def test_main_returns_failure_for_missing_configuration_without_model_calls(monkeypatch: Any, capsys: Any) -> None:
+    def unexpected_request(*_: object, **__: object) -> None:
+        raise AssertionError("provider request should not be made without credentials")
+
+    monkeypatch.setattr(evaluation, "urlopen", unexpected_request)
+
+    result = evaluation.main([], {})
+
+    assert result == 1
+    output = capsys.readouterr().out
+    assert "CLOUDRCA_PROFILE" in output
+    assert "GEMINI_API_KEY is not configured" in output
+    assert len([line for line in output.splitlines() if line.startswith("| ")]) == 17
+
+
+def test_main_returns_failure_when_a_provider_fails_for_a_scenario(monkeypatch: Any, capsys: Any) -> None:
+    monkeypatch.setattr(evaluation, "roottrace_configuration_error", lambda _: None)
+    monkeypatch.setattr(
+        evaluation,
+        "run_roottrace",
+        lambda scenario, _: evaluation.Diagnosis(layer=scenario.expected_layer, component=scenario.expected_component),
+    )
+    monkeypatch.setattr(
+        evaluation,
+        "run_gemini_baselines",
+        lambda received, *_args, **_kwargs: [
+            evaluation.Diagnosis(failure="Gemini API returned HTTP 503")
+            if index == 0
+            else evaluation.Diagnosis(layer=scenario.expected_layer, component=scenario.expected_component)
+            for index, scenario in enumerate(received)
+        ],
+    )
+
+    result = evaluation.main([], {"GEMINI_API_KEY": "test-key"})
+
+    assert result == 1
+    assert "Gemini API returned HTTP 503" in capsys.readouterr().out
