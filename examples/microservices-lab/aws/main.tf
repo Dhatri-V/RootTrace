@@ -256,6 +256,31 @@ resource "aws_iam_role_policy" "deploy" {
   })
 }
 
+# ---------- Read-only access for RootTrace: this alarm, these logs, and metric values. It can change nothing. ----------
+
+data "aws_caller_identity" "current" {}
+
+resource "aws_iam_role" "read" {
+  name = "${local.name}-read"
+  assume_role_policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Action = "sts:AssumeRole", Principal = { AWS = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:root" } }]
+  })
+}
+
+resource "aws_iam_role_policy" "read" {
+  name = "read-the-shop-evidence"
+  role = aws_iam_role.read.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      { Effect = "Allow", Action = "logs:FilterLogEvents", Resource = "${aws_cloudwatch_log_group.shop.arn}:*" },
+      { Effect = "Allow", Action = "cloudwatch:DescribeAlarms", Resource = aws_cloudwatch_metric_alarm.failed_orders.arn },
+      { Effect = "Allow", Action = "cloudwatch:GetMetricData", Resource = "*" }, # AWS offers no narrower scope
+    ]
+  })
+}
+
 output "url" {
   value = "http://${aws_instance.shop.public_ip}:8080"
 }
@@ -270,6 +295,10 @@ output "region" {
 
 output "deploy_role" {
   value = aws_iam_role.deploy.arn
+}
+
+output "read_role" {
+  value = aws_iam_role.read.arn
 }
 
 output "log_group" {

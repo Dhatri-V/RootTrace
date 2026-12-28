@@ -121,10 +121,13 @@ aws/shop.sh up          # create it; Terraform shows the plan and asks first
 aws/shop.sh deploy      # run the latest main
 aws/shop.sh rollback    # return to the previous working version
 aws/shop.sh history     # print every change record
+aws/shop.sh watch       # start a RootTrace analysis by itself when orders fail
 aws/shop.sh down        # delete everything, including saved orders
 ```
 
 It costs money while it exists, so run `down` after the demo. `up` prints three `gh variable set` commands. Once those are set, `.github/workflows/shop.yml` tests and deploys every push to `main` that changes the shop, and each run's summary shows the change record. GitHub signs in with a short-lived identity, so no AWS key is stored, and its role can only run the deploy, rollback and history commands. Only commits on `main` can be deployed.
+
+`watch` runs on the computer where RootTrace runs and needs Python 3.12. When the alarm fires, it reads the shop's logs from the five minutes before it, plus the server's CPU and memory, and starts one analysis in RootTrace (`ROOTTRACE_URL`, default `http://localhost:8000`). One alarm gives one analysis, even if the watcher restarts. It uses the role `roottrace-shop-read`, which can only read this alarm, these logs and metric values.
 
 If your address changes, run `up` again. Set `ALLOWED_CIDR` to allow a different range, `AWS_PROFILE` for another sign-in (default `cloudrca-login`) and `AWS_REGION` for another region (default `ap-southeast-2`). If the account already has a GitHub identity provider, set `TF_VAR_create_github_provider=false`. The services do not start again after a server restart; run `deploy`.
 
