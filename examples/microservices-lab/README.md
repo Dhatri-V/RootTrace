@@ -92,64 +92,69 @@ not the Docker Compose network.
 
 ### Service crash
 
-The crash script starts the selected FastAPI service as its own child process, stops
-only that child for the requested duration, and starts it again in cleanup:
+- **What is injected:** The crash script starts the selected FastAPI service as its own child process, stops only that child for the requested duration, and restarts it during cleanup.
+- **Known underlying cause:** The target downstream service (`inventory` on port `8002`) is terminated and unreachable on localhost, causing upstream calls from `orders` (and `gateway`) to fail connection attempts.
+- **Reproduction commands:** First stop the target service in its regular terminal so port `8002` is free, then run a dry-run followed by `--apply` while sending order traffic to `gateway`:
 
 ```powershell
-.\.venv\Scripts\python.exe scripts\faults\service_crash.py --service inventory --port 8002 --duration 15
-.\.venv\Scripts\python.exe scripts\faults\service_crash.py --service inventory --port 8002 --duration 15 --apply
+$env:DATABASE_PATH = Join-Path $PWD "data\microservices_lab.sqlite3"
+.\.venv\Scripts\python.exe scripts\faults\service_crash.py --service inventory --port 8002 --duration 15 --database-path "$env:DATABASE_PATH"
+.\.venv\Scripts\python.exe scripts\faults\service_crash.py --service inventory --port 8002 --duration 15 --database-path "$env:DATABASE_PATH" --apply
 ```
+
+While the fault is active, submit an order through the gateway in another terminal:
+
+```powershell
+curl.exe -i -X POST http://localhost:8080/orders -H "Content-Type: application/json" -H "X-Request-ID: crash-001" --data-raw '{"sku":"widget-1","quantity":1}'
+```
+
+- **Expected observable symptoms:** Requests return `503 Service Unavailable` (`inventory service unavailable` / `orders service unavailable`). `orders.jsonl` records `ERROR` events `inventory_service_unavailable` and `inventory_reservation_outcome_unknown` with the `X-Request-ID`; `gateway.jsonl` records `upstream_status: 503` and `http_request_completed` (`503`). Exported JSONL contains `app.request_summary` (`error_5xx_count > 0`) and `app.error` records.
+- **Collect evidence:** Capture `$start` and `$end` around traffic + fault execution (redirecting service logs as shown below) and run:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\collect_jsonl.py --logs .\logs\gateway.jsonl .\logs\orders.jsonl .\logs\inventory.jsonl --scenario service-crash --start "$start" --end "$end" --window-seconds 30 --output .\exports\service-crash.jsonl
+```
+
+- **Restore healthy state:** Cleanup automatically starts a fresh script-managed instance, waits for `/healthz`, and prints its PID. To return to the 3-terminal setup, stop that printed PID (`Stop-Process -Id <PID>`) and restart Inventory in its terminal.
 
 The supplied port must match the selected service (`gateway`: 8080, `orders`: 8001,
 `inventory`: 8002). The target port must be free; the script refuses to interact with
 a process already using it, so stop the selected service in its regular terminal first.
-The script starts and then stops only its own child process. During the fault, calls
-to that service fail and dependent requests can return `503`. Cleanup starts a fresh
-script-managed instance, waits for `/healthz`, and leaves it running; its PID is
-printed. For Orders or Inventory, keep the same lab `DATABASE_PATH` configured.
-The script-managed service appends JSON logs to `logs\<service>.jsonl`.
-
 For Orders or Inventory, `--database-path` can select an existing or new SQLite file
-inside the lab's `data\` directory; paths outside that dedicated directory are rejected.
-The default is `data\microservices_lab.sqlite3`. Orders and Gateway use their usual
-local upstream URLs unless `INVENTORY_URL` or `ORDERS_URL` is set to another localhost URL.
+inside the lab's `data\` directory (default: `data\microservices_lab.sqlite3`).
+The script-managed service appends JSON logs to `logs\<service>.jsonl`.
 
 ### Injected latency
 
-The latency script runs a temporary reverse proxy bound only to localhost. Requests
-must be sent to the proxy port for the delay to be observable; it does not rewrite
-service configuration or transparently redirect existing callers:
+- **What is injected:** A temporary reverse proxy bound only to `127.0.0.1` that waits `--delay-ms` (1–5000 ms) per request before forwarding to the target service.
+- **Known underlying cause:** Artificial network/proxy delay on the upstream path (`127.0.0.1:18082` -> `inventory:8002`, or `127.0.0.1:18081` -> `orders:8001`) inflates end-to-end request latency and, when `--delay-ms` exceeds the caller's HTTP timeout (`3000` ms in Orders, `5000` ms in Gateway), triggers upstream timeout failures.
+- **Reproduction commands:** For a dry-run, omit `--apply`. To make the delay observable in service logs and RootTrace exports, point Orders at the proxy (`$env:INVENTORY_URL = "http://127.0.0.1:18082"` before starting Orders) and run the proxy in front of Inventory (`--delay-ms 3500` triggers Orders' 3 s upstream timeout; `--delay-ms 750` demonstrates elevated latency without timeouts):
 
 ```powershell
-.\.venv\Scripts\python.exe scripts\faults\injected_latency.py --service orders --target-port 8001 --listen-port 18081 --delay-ms 750 --duration 20 --apply
+.\.venv\Scripts\python.exe scripts\faults\injected_latency.py --service inventory --target-port 8002 --listen-port 18082 --delay-ms 3500 --duration 20
+.\.venv\Scripts\python.exe scripts\faults\injected_latency.py --service inventory --target-port 8002 --listen-port 18082 --delay-ms 3500 --duration 20 --apply
 ```
 
-For a dry-run, omit `--apply`:
+While the proxy runs, send traffic through the gateway from another terminal (or curl `http://127.0.0.1:18082` directly for client-side proxy timing):
 
 ```powershell
-.\.venv\Scripts\python.exe scripts\faults\injected_latency.py --service orders --target-port 8001 --listen-port 18081 --delay-ms 750 --duration 20
+curl.exe -i -X POST http://localhost:8080/orders -H "Content-Type: application/json" -H "X-Request-ID: latency-001" --data-raw '{"sku":"widget-1","quantity":1}'
 ```
 
-While it runs, send a request through the proxy from another terminal:
+- **Expected observable symptoms:** `gateway.jsonl` and `orders.jsonl` record `duration_ms` >= 3000 ms while `inventory.jsonl` does not show high handler latency (isolating the delay to the hop before Inventory). With `--delay-ms 3500`, Orders times out after 3 s, logs `inventory_service_unavailable` (`ERROR`), and returns `503` (producing `app.request_summary` with elevated `p95_duration_ms`/`max_duration_ms` and `error_5xx_count > 0`, plus `app.error` for RootTrace).
+- **Collect evidence:**
 
 ```powershell
-curl.exe -i -X POST http://127.0.0.1:18081/orders -H "Content-Type: application/json" --data-raw '{"sku":"widget-1","quantity":1}'
+.\.venv\Scripts\python.exe scripts\collect_jsonl.py --logs .\logs\gateway.jsonl .\logs\orders.jsonl .\logs\inventory.jsonl --scenario injected-latency --start "$start" --end "$end" --window-seconds 30 --output .\exports\injected-latency.jsonl
 ```
 
-Each proxied request incurs the configured delay (1–5000 ms); the proxy closes
-automatically at the end of the duration or on `Ctrl+C`. Requests sent directly to the
-service bypass the injected latency. The proxy accepts request bodies up to 1 MiB,
-forwards only to the selected service on localhost, and uses a threaded server so
-concurrent requests are delayed and forwarded independently. The target port must
-match the selected service and the listening port must be free.
+- **Restore healthy state:** The proxy closes automatically when `--duration` expires or on `Ctrl+C`. Restore `$env:INVENTORY_URL = "http://127.0.0.1:8002"` and restart Orders if you redirected it through the proxy port. The proxy accepts request bodies up to 1 MiB, forwards only to the selected service on localhost, and uses a threaded server so concurrent requests are delayed independently.
 
 ### SQLite connection-pool exhaustion
 
-The pool fault applies only to Orders or Inventory and occupies every connection in
-that service process's actual SQLite pool. It does not take a SQLite writer lock or
-modify database rows. By default, each service pool has 5 connections and a 1-second
-acquisition timeout. Configure the target service before starting it; the fault-control
-API is disabled unless explicitly enabled:
+- **What is injected:** Occupies every connection in the target service (`orders` or `inventory`) process's bounded SQLite pool via `POST /_lab/database-pool-faults` without holding a SQLite writer lock or modifying rows.
+- **Known underlying cause:** All `DATABASE_POOL_SIZE` connections (default `5`) in the target service's in-process `SQLiteConnectionPool` are checked out simultaneously, causing incoming DB operations to block for `DATABASE_POOL_ACQUIRE_TIMEOUT` (default `1` s) and raise `DatabasePoolExhausted`.
+- **Reproduction commands:** Configure the target service before starting it (`DATABASE_POOL_FAULTS_ENABLED` is disabled by default):
 
 ```powershell
 $env:DATABASE_POOL_FAULTS_ENABLED = "true"
@@ -157,34 +162,25 @@ $env:DATABASE_POOL_SIZE = "5"
 $env:DATABASE_POOL_ACQUIRE_TIMEOUT = "1"
 ```
 
-Keep the target service's `DATABASE_PATH` inside this lab's `data\` directory (the
-default is `data\microservices_lab.sqlite3`). Then run a dry-run:
+Keep the target service's `DATABASE_PATH` inside this lab's `data\` directory (default: `data\microservices_lab.sqlite3`). Run a dry-run, then apply the bounded fault while submitting order traffic to `gateway`:
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\faults\database_exhaustion.py --service orders --duration 15
-```
-
-Apply the bounded fault with:
-
-```powershell
 .\.venv\Scripts\python.exe scripts\faults\database_exhaustion.py --service orders --duration 15 --apply
 ```
 
-The script targets the local Orders service on port 8001; use `--service inventory`
-to target Inventory on port 8002. `--duration` is 1–120 seconds. Once the service pool
-is full, database-backed routes wait up to the configured acquisition timeout and
-then return their existing `503` error response. Readiness may also return `503`.
-Orders may reserve inventory before an Orders-pool failure; its compensation call
-releases that stock. Actual pool snapshots are logged when the pool becomes full,
-times out, or recovers.
+```powershell
+curl.exe -i -X POST http://localhost:8080/orders -H "Content-Type: application/json" -H "X-Request-ID: pool-001" --data-raw '{"sku":"widget-1","quantity":1}'
+```
 
-Cleanup releases the service's leased connections in a `finally` path, on script
-`Ctrl+C`, or automatically when the requested duration expires. The service also
-releases outstanding leases during shutdown. Only one pool fault can be active per
-service process. The script and control endpoint are localhost-only, opt-in, and reject
-database paths outside this lab, including the main RootTrace database. This is
-connection-pool exhaustion, not SQLite lock contention; other service processes use
-their own independent pools.
+- **Expected observable symptoms:** Database-backed routes on the target service block for ~1 s and return `503` (`/readyz` also returns `503`). `orders.jsonl` logs `database_pool_snapshot` (`db_pool_checked_out` = `db_pool_size`) and `order_persistence_failed` (`DatabasePoolExhausted`), and triggers compensation to release any reserved stock. Exported JSONL contains `app.pool_snapshot`, `app.error`, and `app.request_summary` (`error_5xx_count > 0`).
+- **Collect evidence:**
+
+```powershell
+.\.venv\Scripts\python.exe scripts\collect_jsonl.py --logs .\logs\gateway.jsonl .\logs\orders.jsonl .\logs\inventory.jsonl --scenario sqlite-pool-exhaustion --start "$start" --end "$end" --window-seconds 30 --output .\exports\sqlite-pool-exhaustion.jsonl
+```
+
+- **Restore healthy state:** Cleanup automatically releases the leased connections (`DELETE /_lab/database-pool-faults/{fault_id}`) in `finally`, on `Ctrl+C`, or when `--duration` expires (and during service shutdown). Disable `DATABASE_POOL_FAULTS_ENABLED` if no longer needed. Only one pool fault can be active per service process; `--duration` is 1–120 s.
 
 ## Collect RootTrace JSONL evidence
 
@@ -248,7 +244,8 @@ free. The script-managed service writes its JSON application logs to standard ou
 keep its plain-text control and Uvicorn diagnostics separate:
 
 ```powershell
-& $env:ComSpec /c '.venv\Scripts\python.exe scripts\faults\service_crash.py --service inventory --port 8002 --duration 15 --apply >> logs\inventory.jsonl 2>> logs\fault-control.log'
+$env:DATABASE_PATH = Join-Path $PWD "data\microservices_lab.sqlite3"
+.\.venv\Scripts\python.exe scripts\faults\service_crash.py --service inventory --port 8002 --duration 15 --database-path "$env:DATABASE_PATH" --apply 2>> logs\fault-control.log
 ```
 
 The restarted child remains running after the script exits. Its PID and cleanup
