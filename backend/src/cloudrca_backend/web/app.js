@@ -306,16 +306,7 @@ async function allIncidents(force = false) {
   items.sort((a, b) => String(b.payload.timestamp || "").localeCompare(String(a.payload.timestamp || "")));
   state.incidents = items;
   updateCriticalAlert(items);
-  drawRecent();
   return items;
-}
-function drawRecent() {
-  const items = (state.incidents || []).slice(0, 7);
-  const open = decodeURIComponent(location.hash.split("/")[2] || "");
-  document.getElementById("recent").innerHTML = items.length ? `<h2>Recent</h2>${items.map((item) => {
-    const [kind, text] = OUTCOME[item.payload.analysis_outcome] || ["idle", "Not analyzed"];
-    return `<a href="#/incidents/${esc(item.artifact_id)}"${item.artifact_id === open ? ' aria-current="page"' : ""} title="${esc(summaryOf(item.payload))}"><i class="${kind}"></i><span>${esc(summaryOf(item.payload))}</span><small>${esc(layerName(item.payload.layer))} · ${esc(text)}</small></a>`;
-  }).join("")}` : "";
 }
 async function jobArtifacts(jobId) {
   if (!state.artifactsByJob.has(jobId)) state.artifactsByJob.set(jobId, await api(`/analysis-jobs/${jobId}/artifacts`));
@@ -369,7 +360,7 @@ const PAUSE = '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><
 const failureMap = () => `<section class="map" aria-label="Failure map">
     <div class="map-canvas" role="region" aria-label="Events by layer, in time order" tabindex="0"></div>
     <div class="map-controls"><button type="button" class="btn play">${PLAY}<span>Play the failure</span></button><input type="range" min="1" step="1" aria-label="Move through the failure"><output></output></div>
-    <div class="map-readout" aria-live="polite"></div></section>`;
+    <div class="map-readout" aria-live="polite"></div><p class="map-note"></p></section>`;
 let stopPlayback = () => {};
 function mountFailureMap(root, { payload, report, data, onSelect = () => {} }) {
   stopPlayback();
@@ -382,6 +373,10 @@ function mountFailureMap(root, { payload, report, data, onSelect = () => {} }) {
   }
   const hot = new Set([...causal.keys()].flatMap((key) => key.split("|")));
   const affected = new Set([...(payload.affected_layers || []), ...nodes.map((n) => n.layer)]);
+  const withData = LAYERS.filter(([id]) => affected.has(id));
+  const shownLayers = withData.length ? withData : LAYERS;
+  const quiet = LAYERS.filter((layer) => !shownLayers.includes(layer)).map(([, name]) => name);
+  root.querySelector(".map-note").textContent = quiet.length ? `No logs from: ${quiet.join(", ")}.` : "";
   const seconds = (node) => new Date(node.timestamp).toISOString().slice(11, 19);
   const message = (node) => tidy(byId.get(String(node.event_id))?.message || node.event_id);
   const index = new Map(nodes.map((n, i) => [n.node_id, i]));
@@ -391,15 +386,14 @@ function mountFailureMap(root, { payload, report, data, onSelect = () => {} }) {
   const draw = (animate = false) => {
     const phone = canvas.clientWidth < 560, left = phone ? 92 : 148, right = 40;
     // Whole pixels, rounded down: a fraction too wide would show a scrollbar.
-    width = Math.max(Math.floor(canvas.getBoundingClientRect().width), left + right + nodes.length * (phone ? 34 : 40));
+    width = Math.max(Math.floor(canvas.getBoundingClientRect().width), left + right + nodes.length * 30);
     let y = 0;
-    const lanes = LAYERS.map(([id, name, detail]) => {
-      const kind = id === report?.root_cause_layer ? "root" : affected.has(id) ? "hit" : "idle";
-      const lane = { id, name, detail, kind, y, h: kind === "idle" ? 38 : 88 };
-      y += lane.h + 3;
+    const lanes = shownLayers.map(([id, name]) => {
+      const lane = { id, name, kind: id === report?.root_cause_layer ? "root" : "hit", y, h: 92 };
+      y += lane.h;
       return lane;
     });
-    const height = y + 26, laneOf = Object.fromEntries(lanes.map((l) => [l.id, l]));
+    const height = y + 32, laneOf = Object.fromEntries(lanes.map((l) => [l.id, l]));
     const step = (width - left - right) / Math.max(1, nodes.length - 1);
     const at = nodes.map((n, i) => ({ x: left + 16 + i * ((width - left - right - 16) / Math.max(1, nodes.length - 1)), y: (laneOf[n.layer] || lanes[0]).y + (laneOf[n.layer] || lanes[0]).h / 2 }));
     const curve = (i, j) => {
@@ -407,7 +401,7 @@ function mountFailureMap(root, { payload, report, data, onSelect = () => {} }) {
       return a.y === b.y ? `M${a.x} ${a.y}Q${mid} ${a.y - (Math.abs(j - i) > 1 ? 34 : 0)} ${b.x} ${b.y}` : `M${a.x} ${a.y}C${mid} ${a.y} ${mid} ${b.y} ${b.x} ${b.y}`;
     };
     const laneArt = lanes.map((l) => `<g class="lane ${l.kind}"><rect x="0" y="${l.y}" width="${width}" height="${l.h}"/>
-        <text class="lane-name" x="16" y="${l.y + (l.kind === "idle" ? 24 : 38)}">${l.name}</text>${l.kind === "idle" ? `<text class="lane-state" x="${left}" y="${l.y + 24}">No data in this incident</text>` : `<text class="lane-state" x="16" y="${l.y + 57}">${l.kind === "root" ? "Started here" : "Affected"}</text>`}</g>`).join("");
+        <text class="lane-name" x="16" y="${l.y + 43}">${l.name}</text><text class="lane-state" x="16" y="${l.y + 63}">${l.kind === "root" ? "Started here" : "Affected"}</text></g>`).join("");
     const pick = nodes[selected].node_id;
     const weak = links.filter((e) => !causal.has(`${e.source_id}|${e.target_id}`) && (e.source_id === pick || e.target_id === pick))
       .map((e) => [index.get(e.source_id), index.get(e.target_id)]).filter(([i, j]) => Math.max(i, j) < cursor).map(([i, j]) => `<path class="weak" d="${curve(i, j)}"/>`).join("");
@@ -418,8 +412,8 @@ function mountFailureMap(root, { payload, report, data, onSelect = () => {} }) {
     }).join("");
     const every = Math.max(1, Math.ceil(64 / step));
     const dots = nodes.map((n, i) => `<g class="node${hot.has(n.node_id) ? " hot" : ""}${i === selected ? " selected" : ""}${i >= cursor ? " later" : ""}" data-node="${i}" role="button" tabindex="0" aria-pressed="${i === selected}" aria-label="${esc(`${seconds(n)}, ${layerName(n.layer)}: ${message(n)}`)}">
-        <circle class="hit-area" cx="${at[i].x}" cy="${at[i].y}" r="18"/><circle class="ring" cx="${at[i].x}" cy="${at[i].y}" r="14"/><circle class="dot" cx="${at[i].x}" cy="${at[i].y}" r="${hot.has(n.node_id) ? 8 : 6}"/>
-        ${i % every === 0 ? `<text x="${at[i].x}" y="${height - 8}" text-anchor="middle">${seconds(n)}</text>` : ""}</g>`).join("");
+        <circle class="hit-area" cx="${at[i].x}" cy="${at[i].y}" r="18"/><circle class="ring" cx="${at[i].x}" cy="${at[i].y}" r="12"/><circle class="dot" cx="${at[i].x}" cy="${at[i].y}" r="${hot.has(n.node_id) ? 7 : 5}"/>
+        ${i % every === 0 ? `<text x="${at[i].x}" y="${height - 11}" text-anchor="middle">${seconds(n)}</text>` : ""}</g>`).join("");
     const head = cursor < nodes.length ? `<line class="playhead" x1="${at[cursor - 1].x}" x2="${at[cursor - 1].x}" y1="0" y2="${height - 24}"/>` : "";
     canvas.innerHTML = `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${laneArt}${head}${weak}${strong}${dots}</svg>`;
     const node = nodes[selected], event = byId.get(String(node.event_id)) || {};
@@ -549,7 +543,7 @@ function incidentImpact(p, events, win) {
   const layersAffected = Array.isArray(p?.affected_layers) ? p.affected_layers.length : 0;
   const level = criticalCount > 0 || layersAffected >= 3 ? "HIGH" : errorCount > 0 ? "MEDIUM" : "LOW";
   const badgeClass = level === "HIGH" ? "badge red" : level === "MEDIUM" ? "badge amber" : "badge";
-  const durationText = durationMinutes !== null ? `over ${plural(durationMinutes, "minute")}` : "over an unknown duration";
+  const durationText = durationMinutes === 0 ? "in under a minute" : durationMinutes !== null ? `over ${plural(durationMinutes, "minute")}` : "over an unknown duration";
   return {
     level,
     badgeClass,
@@ -563,16 +557,15 @@ function incidentImpact(p, events, win) {
 function incidentTable(items, { limit } = {}) {
   if (!items.length) return `<div class="empty"><b>No incidents yet</b>Run an analysis to see incidents here. <a href="#/analyze">Run analysis</a></div>`;
   const rows = (limit ? items.slice(0, limit) : items).map((item) => `<tr class="clickable" data-href="#/incidents/${esc(item.artifact_id)}">
-      <td><a class="row-title" href="#/incidents/${esc(item.artifact_id)}">${esc(summaryOf(item.payload))}</a></td>
+      <td><a class="row-title" href="#/incidents/${esc(item.artifact_id)}" title="${esc(summaryOf(item.payload))}">${esc(item.payload.analysis_outcome === "rca_failed" ? "The analysis did not finish" : summaryOf(item.payload))}</a></td>
       <td>${outcomeStatus(item.payload.analysis_outcome)}</td>
       <td class="nowrap">${esc(layerName(item.payload.layer))}</td>
-      <td class="nowrap">${esc(titleCase(item.payload.severity || "unknown"))}</td>
       <td class="nowrap mono">${when(item.payload.timestamp)}</td></tr>`).join("");
-  return `<div class="table-wrap incident-rows"><table><thead><tr><th>Incident</th><th>Analysis</th><th>Layer</th><th>Severity</th><th>Started (UTC)</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  return `<div class="table-wrap incident-rows"><table><thead><tr><th>Incident</th><th>Analysis</th><th>Layer</th><th>Started (UTC)</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
 async function renderDashboard() {
-  const head = pageHead([["Dashboard"]], "Dashboard", "", `${EXAMPLE_LINK}<a class="btn primary" href="#/analyze">Run analysis</a>`);
+  const head = pageHead([["Dashboard"]], "Dashboard", "", `${EXAMPLE_LINK}<a class="btn" href="#/analyze">Run analysis</a>`);
   app.innerHTML = head + loading();
   const items = await allIncidents(true);
   const found = items.filter((i) => i.payload.analysis_outcome === "rca_reported");
@@ -583,23 +576,21 @@ async function renderDashboard() {
   const data = scoped(latest, example ? example.artifacts : await jobArtifacts(latest.job_id));
   const report = data.report?.payload;
   const spotlight = report ? `<section class="spotlight"><div class="spotlight-head"><div><div class="k">${example ? "Saved example, not a live analysis" : `Latest root cause · ${esc(when(latest.payload.timestamp))} UTC`}</div>
-      <p>${esc(tidy(report.probable_root_cause))}</p></div><a class="btn" href="#/incidents/${example ? "example" : esc(latest.artifact_id)}">Investigate</a></div>${failureMap()}</section>` : "";
-  const starts = [...LAYERS.map(([id, name]) => [id, name]), ["cross_layer", "Cross-layer"]].map(([id, name]) => [name, found.filter((i) => i.payload.layer === id).length]).filter(([name, n]) => n || name !== "Cross-layer");
-  const most = Math.max(1, ...starts.map(([, n]) => n));
-  const number = (value, label) => `<div><b>${value}</b><span>${label}</span></div>`;
+      <p>${esc(tidy(report.probable_root_cause))}</p></div><a class="btn primary" href="#/incidents/${example ? "example" : esc(latest.artifact_id)}">Investigate</a></div>${failureMap()}</section>` : "";
+  const starts = [...LAYERS.map(([id, name]) => [id, name]), ["cross_layer", "Cross-layer"]].map(([id, name]) => [name, found.filter((i) => i.payload.layer === id).length]).sort((a, b) => b[1] - a[1]);
+  const number = (value, label) => `<div><dt>${label}</dt><dd>${value}</dd></div>`;
   app.innerHTML = head + `<div class="overview">${spotlight}
-    <aside class="pulse"><div class="numbers">${number(items.length, "incidents")}${number(found.length, "root causes found")}${number(failed.length, "failed analyses")}</div>
-      <h2>Where failures started</h2><ul class="bars">${starts.map(([name, n]) => `<li><span>${name}</span><i><u style="width:${(n / most) * 100}%"></u></i><b>${n}</b></li>`).join("")}</ul></aside></div>` +
-    container("Recent incidents", incidentTable(items, { limit: 8 }), { flush: true, actions: '<a class="btn" href="#/incidents">View all</a>' });
+    <dl class="numbers">${number(items.length, "Incidents")}${number(found.length, "Root causes found")}${number(failed.length, "Failed analyses")}${found.length ? number(`${esc(starts[0][0])} <small>${starts[0][1]} of ${found.length}</small>`, "Most common starting layer") : ""}</dl></div>` +
+    container("Recent incidents", incidentTable(items, { limit: 6 }), { flush: true, actions: items.length ? '<a href="#/incidents">View all</a>' : "" });
   if (report) mountFailureMap(app.querySelector(".map"), { payload: latest.payload, report, data });
 }
 
 async function renderIncidents() {
-  const head = pageHead([["RootTrace", "#/"], ["Incidents"]], "Incidents", "Every incident RootTrace has grouped from your logs and metrics.");
+  const head = pageHead([["RootTrace", "#/"], ["Incidents"]], "Incidents", `<span id="count">${plural((state.incidents || []).length, "incident")}</span>`);
   app.innerHTML = head + loading();
   const items = await allIncidents(true);
   const options = (values, label) => `<option value="">${label}</option>` + values.map(([v, t]) => `<option value="${v}">${esc(t)}</option>`).join("");
-  app.innerHTML = head + `<section class="container"><div class="container-head"><div><h2>All incidents <span class="counter" id="count">(${items.length})</span></h2></div></div>
+  app.innerHTML = head + `<section class="container">
     <div class="filters"><input id="q" type="search" placeholder="Find incidents" aria-label="Find incidents">
     <select id="outcome" aria-label="Analysis outcome">${options(Object.entries(OUTCOME).map(([k, [, t]]) => [k, t]), "Any analysis outcome")}</select>
     <select id="layer" aria-label="Layer">${options([...LAYERS.map(([id, name]) => [id, name]), ["cross_layer", "Cross-layer"]], "Any layer")}</select></div>
@@ -609,7 +600,7 @@ async function renderIncidents() {
     const outcome = document.getElementById("outcome").value;
     const layer = document.getElementById("layer").value;
     const shown = items.filter((i) => (!q || summaryOf(i.payload).toLowerCase().includes(q)) && (!outcome || i.payload.analysis_outcome === outcome) && (!layer || i.payload.layer === layer));
-    document.getElementById("count").textContent = `(${shown.length})`;
+    document.getElementById("count").textContent = shown.length === items.length ? plural(items.length, "incident") : `${shown.length} of ${plural(items.length, "incident")}`;
     document.getElementById("rows").innerHTML = shown.length ? incidentTable(shown) : '<div class="empty"><b>No matches</b>Clear the filters to see every incident.</div>';
   };
   ["q", "outcome", "layer"].forEach((id) => document.getElementById(id).addEventListener("input", draw));
@@ -639,7 +630,8 @@ function renderSimilar(matches) {
   return `<div class="similar"><h3>Seen before</h3><p class="muted">Earlier incidents with the same errors. Use them as a hint, not as proof.</p><ul class="plain">${matches.map((m) => {
     const approved = approvedFixes(m.artifact_id);
     return `<li><a href="#/incidents/${encodeURIComponent(m.artifact_id)}">${esc(tidy(m.summary))}</a>
-      <div class="muted">${when(m.timestamp)} UTC. Same component: ${esc(m.components.join(", "))}. ${esc(plural(m.signals.length, "matching error"))}, such as “${esc(tidy(m.signals[0]))}”.</div>
+      <div class="muted">${when(m.timestamp)} UTC</div>
+      <details class="more"><summary>${esc(plural(m.signals.length, "matching error"))}</summary><p>${esc(tidy(m.signals[0]))}</p><p class="muted">Same component: ${esc(m.components.join(", "))}</p></details>
       <div>${approved.length ? `<b>Approved fix:</b> ${esc(tidy(approved.join(" ")))}` : '<span class="muted">No fix was approved in this browser.</span>'}</div></li>`;
   }).join("")}</ul></div>`;
 }
@@ -653,7 +645,7 @@ async function renderIncident(id) {
   const components = [...new Set((p.affected_components || []).map((c) => c.component_id))];
   const culprit = report?.root_cause_component?.component_id;
   const title = culprit ? `${layerName(report.root_cause_layer)} problem on ${culprit}` : report && components.length ? `Incident on ${components.slice(0, 3).join(", ")}` : summaryOf(p);
-  const download = report ? `<button class="btn" data-download="json">Download JSON</button>${report.markdown ? '<button class="btn" data-download="md">Download Markdown</button>' : ""}` : "";
+  const download = report ? `<details class="menu"><summary class="btn">Download</summary><div>${report.markdown ? '<button data-download="md">Report (Markdown)</button>' : ""}<button data-download="json">Data (JSON)</button></div></details>` : "";
   const replay = p.dataset_id ? '<button class="btn" id="replay">Replay analysis</button>' : "";
   const win = p.time_window || {};
   const impact = incidentImpact(p, data.events, win);
@@ -676,29 +668,29 @@ async function renderIncident(id) {
   const review = loadReview(reviewId);
   const alternatives = report?.alternative_hypotheses || [];
   let similarHtml = "";
-  const renderCausePanel = () => {
+  const renderAnswer = () => {
     if (!report) {
       return `<div class="alert info">${ICON.info}<div><b>No root cause report for this incident.</b>${esc(tidy(p.uncertainty || "The analysis did not produce a report."))}</div></div>`;
     }
     const rootDecision = isReviewDecision(review.root) ? review.root : null;
-    return `<div class="stack">
-        <div class="review-summary" id="review-summary" aria-live="polite">${esc(reviewSummaryText(review, alternatives.length))}</div>
-        <div class="root" data-hypothesis="root">
-          <div class="hypothesis-head"><div class="k">Probable root cause (hypothesis)</div><span data-review-badge>${reviewBadgeHtml(rootDecision)}</span></div>
-          <p>${esc(tidy(report.probable_root_cause))}</p>
-          <div class="meter"><i><u style="width:${Math.round(clamp01(report.confidence?.score) * 100)}%"></u></i><span>Confidence: ${esc(confidence(report.confidence))}</span></div>
+    return `<div class="root" data-hypothesis="root">
+        <div class="k">Probable root cause</div>
+        <p>${esc(tidy(report.probable_root_cause))}</p>
+        <div class="verdict"><span>Confidence: ${esc(confidence(report.confidence))}</span>
           <div class="review-actions" role="group" aria-label="Review probable root cause">${reviewButtonsHtml("root", rootDecision, "probable root cause")}</div>
-        </div>
+          <span id="review-summary" aria-live="polite">${esc(reviewSummaryText(review, alternatives.length))}</span></div>
+      </div>`;
+  };
+  const renderCausePanel = () => (!report ? "" : `<div class="stack">
         ${renderFixes()}
         ${similarHtml}
-        <div class="grid cols-2"><div><h3>How it happened</h3><ol class="chain">${(report.causal_chain || []).map((e) => `<li>${esc(tidy(e.summary))}</li>`).join("")}</ol></div>
-        <div class="stack">${alternatives.length ? `<div><h3>Ruled less likely</h3><ul class="plain alt-hypotheses">${alternatives.map((a, index) => {
+        ${(report.causal_chain || []).length ? `<div><h3>How it happened</h3><ol class="chain">${report.causal_chain.map((e) => `<li>${esc(tidy(e.summary))}</li>`).join("")}</ol></div>` : ""}
+        ${report.uncertainty ? `<div><h3>What it could not check</h3><p>${esc(tidy(report.uncertainty))}</p></div>` : ""}
+        ${alternatives.length ? `<details class="more big"><summary>Other possible causes (${alternatives.length})</summary><ul class="plain">${alternatives.map((a, index) => {
           const key = `alt-${index}`;
           const altDecision = isReviewDecision(review[key]) ? review[key] : null;
-          return `<li data-hypothesis="${key}"><div class="alt-hypothesis-row"><div class="alt-hypothesis-text"><span>${esc(tidy(a.summary))} <span class="muted">(${esc(titleCase(a.confidence?.level || "n/a"))})</span></span><span data-review-badge>${reviewBadgeHtml(altDecision)}</span></div><div class="review-actions" role="group" aria-label="Review alternative hypothesis ${index + 1}">${reviewButtonsHtml(key, altDecision, `alternative hypothesis ${index + 1}`)}</div></div></li>`;
-        }).join("")}</ul></div>` : ""}
-        ${report.uncertainty ? `<div class="alert warn">${ICON.warn}<div><b>What it could not check</b>${esc(tidy(report.uncertainty))}</div></div>` : ""}</div></div></div>`;
-  };
+          return `<li data-hypothesis="${key}"><div class="alt-hypothesis-row"><span>${esc(tidy(a.summary))} <span class="muted">(${esc(titleCase(a.confidence?.level || "n/a"))})</span></span><div class="review-actions" role="group" aria-label="Review alternative hypothesis ${index + 1}">${reviewButtonsHtml(key, altDecision, `alternative hypothesis ${index + 1}`)}</div></div></li>`;
+        }).join("")}</ul></details>` : ""}</div>`);
 
   // Load previously saved review decisions for this incident.
   const storageKey = `roottrace-fixes-${id}`;
@@ -745,56 +737,27 @@ async function renderIncident(id) {
 
     const rows = fixes.map(({ fix, key }) => {
       const decision = decisions[key] || "pending";
-      const badge = decision === "approved"
-        ? '<span class="badge blue">Approved</span>'
-        : decision === "rejected"
-          ? '<span class="badge red">Rejected</span>'
-          : '<span class="badge">Pending</span>';
-
-      return `<tr>
-        <td>
-          <span class="badge ${fix.kind === "mitigate" ? "amber" : fix.kind === "investigate" ? "" : "blue"}">${esc(titleCase(fix.kind))}</span>
-          <div class="muted" style="font-size:12px;margin-top:4px">${esc(layerName(fix.layer))}</div>
-        </td>
-        <td>${esc(tidy(fix.action))}</td>
-        <td class="muted">${esc(tidy(fix.rationale))}</td>
-        <td>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-            ${badge}
-            <button type="button" class="btn" data-fix-key="${esc(key)}" data-fix-decision="approved" aria-pressed="${decision === "approved"}">Approve</button>
-            <button type="button" class="btn" data-fix-key="${esc(key)}" data-fix-decision="rejected" aria-pressed="${decision === "rejected"}">Reject</button>
-          </div>
-        </td>
-      </tr>`;
+      return `<li><div class="fix-meta">${esc(titleCase(fix.kind))}, ${esc(layerName(fix.layer))}</div>
+        <p>${esc(tidy(fix.action))}</p>
+        <details class="more"><summary>Why this fix</summary><p>${esc(tidy(fix.rationale))}</p></details>
+        <div class="review-actions"><button type="button" class="btn-review" data-fix-key="${esc(key)}" data-fix-decision="approved" aria-pressed="${decision === "approved"}">${decision === "approved" ? "Approved" : "Approve"}</button>
+          <button type="button" class="btn-review" data-fix-key="${esc(key)}" data-fix-decision="rejected" aria-pressed="${decision === "rejected"}">${decision === "rejected" ? "Rejected" : "Reject"}</button></div></li>`;
     }).join("");
 
-    return `<div>
-      <h3>Suggested fixes</h3>
-      <p class="muted" id="fix-review-summary" aria-live="polite" style="margin:0 0 10px">
-        ${approvedCount} of ${fixes.length} fixes approved
-      </p>
-      <div class="table-wrap" style="border:1px solid var(--line);border-radius:8px">
-        <table>
-          <thead>
-            <tr><th>Type</th><th>Action</th><th>Why</th><th>Review decision</th></tr>
-          </thead>
-          <tbody>${rows}</tbody>
-        </table>
-      </div>
-    </div>`;
+    return `<div><div class="side-head"><h3>Suggested fixes</h3><p id="fix-review-summary" aria-live="polite">${approvedCount} of ${fixes.length} approved</p></div><ul class="fixes">${rows}</ul></div>`;
   };
 
-  const tabs = [["evidence", `Log lines (${data.events.length})`], ["agents", "How the agents worked"], ["findings", `Findings (${data.findings.length})`], ["timeline", "Timeline"], ["details", "Details and score"]];
+  const tabs = [["evidence", `Log lines (${data.events.length})`], ["agents", "Agents"], ["findings", `Findings (${data.findings.length})`], ["timeline", "Timeline"], ["details", "Details and score"]];
 
   const panels = {
     cause: renderCausePanel,
     details: () => `${container("Severity & Business Impact", `<div class="kv">${impactKv}</div>`, { description: esc(impact.sentence) })}${container("Details", `<div class="kv">${kv}</div>`)}${investigationEvaluation(incident, data, report)}`,
     agents: () => walkthrough(incident, data),
     timeline: () => ((report?.timeline || p.timeline || []).length
-      ? `<div class="table-wrap" style="border:1px solid var(--line);border-radius:8px"><table><thead><tr><th>Time (UTC)</th><th>What happened</th></tr></thead><tbody>${[...(report?.timeline || p.timeline)].sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp))).map((t) => `<tr><td class="mono nowrap">${when(t.timestamp, false)}</td><td>${esc(tidy(t.summary))}</td></tr>`).join("")}</tbody></table></div>`
+      ? `<div class="table-wrap"><table><thead><tr><th>Time (UTC)</th><th>What happened</th></tr></thead><tbody>${[...(report?.timeline || p.timeline)].sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp))).map((t) => `<tr><td class="mono nowrap">${when(t.timestamp, false)}</td><td>${esc(tidy(t.summary))}</td></tr>`).join("")}</tbody></table></div>`
       : '<div class="empty"><b>No timeline saved</b></div>'),
     evidence: () => (data.events.length ? `<div class="table-wrap log-lines"><table><thead><tr><th>Time (UTC)</th><th>Layer</th><th>Severity</th><th>Message</th></tr></thead><tbody>${data.events.map((e) => `<tr data-event="${esc(e.payload.event_id)}" class="${esc(e.payload.severity)}"><td class="mono nowrap">${esc(new Date(e.payload.timestamp).toISOString().slice(11, 19))}</td><td class="nowrap">${esc(layerName(e.payload.layer))}</td><td class="nowrap">${esc(titleCase(e.payload.severity))}</td><td><details class="row-details"><summary>${esc(e.payload.message || e.payload.event_id)}</summary><pre class="json">${esc(JSON.stringify(e.payload, null, 2))}</pre></details></td></tr>`).join("")}</tbody></table></div>` : '<div class="empty"><b>No evidence saved</b></div>'),
-    findings: () => (data.findings.length ? `<div class="stack">${data.findings.map((f) => { const d = f.payload.finding || {}; return `<div class="container" style="margin:0"><div class="container-head"><div><h2 style="font-size:16px">${esc(f.payload.specialist)} · ${esc(layerName(f.payload.layer))}: ${esc(titleCase(d.error_type || "finding"))}</h2><p>Confidence ${esc(confidence(d.confidence))}</p></div>${status(f.payload.severity === "critical" || f.payload.severity === "error" ? "bad" : "warn", titleCase(f.payload.severity || ""))}</div><div class="container-body"><ul class="plain">${(d.observations || []).map((o) => `<li>${esc(tidy(o.statement))}</li>`).join("")}</ul>${(d.symptoms || []).length ? `<p class="muted" style="margin:8px 0 0">Symptoms: ${esc(d.symptoms.map((x) => tidy(x?.statement ?? x)).join(", "))}</p>` : ""}</div></div>`; }).join("")}</div>` : '<div class="empty"><b>No specialist findings saved</b></div>'),
+    findings: () => (data.findings.length ? `<div class="stack">${data.findings.map((f) => { const d = f.payload.finding || {}; return `<div class="container" style="margin:0"><div class="container-head"><div><h2>${esc(f.payload.specialist)} · ${esc(layerName(f.payload.layer))}: ${esc(titleCase(d.error_type || "finding"))}</h2><p>Confidence ${esc(confidence(d.confidence))}</p></div>${status(f.payload.severity === "critical" || f.payload.severity === "error" ? "bad" : "warn", titleCase(f.payload.severity || ""))}</div><div class="container-body"><ul class="plain">${(d.observations || []).map((o) => `<li>${esc(tidy(o.statement))}</li>`).join("")}</ul>${(d.symptoms || []).length ? `<p class="muted" style="margin:8px 0 0">Symptoms: ${esc(d.symptoms.map((x) => tidy(x?.statement ?? x)).join(", "))}</p>` : ""}</div></div>`; }).join("")}</div>` : '<div class="empty"><b>No specialist findings saved</b></div>'),
   };
   const facts = [
     outcomeStatus(p.analysis_outcome),
@@ -803,9 +766,9 @@ async function renderIncident(id) {
   ].map((fact) => `<span>${fact}</span>`).join("");
   app.innerHTML = pageHead([["RootTrace", "#/"], ["Incidents", "#/incidents"], [title]], title, `<span class="facts">${facts}</span>`, `${download}${example ? "" : replay}`) +
     (example ? `<div class="alert info">${ICON.info}<div><b>Saved example, not a live analysis</b>A real RootTrace result for the made-up sample incident, saved on ${esc(when(example.analyzed_at))} UTC. No AI is running now.</div></div>` : "") +
-    `<div class="workspace"><div class="trace">${failureMap()}
-      <section class="data"><div class="tabs" role="tablist">${tabs.map(([key, label], i) => `<button role="tab" data-tab="${key}" aria-selected="${i === 0}">${esc(label)}</button>`).join("")}</div><div class="tab-panel" id="data-panel">${panels[tabs[0][0]]()}</div></section></div>
-      <aside class="cause" id="panel" aria-label="Root cause and fixes">${panels.cause()}</aside></div>`;
+    `<div class="workspace"><section class="answer" aria-label="Root cause">${renderAnswer()}</section>${failureMap()}
+      <section class="data"><div class="tabs" role="tablist">${tabs.map(([key, label], i) => `<button role="tab" data-tab="${key}" aria-selected="${i === 0}">${esc(label)}</button>`).join("")}</div><div class="tab-panel" id="data-panel">${panels[tabs[0][0]]()}</div></section>
+      <aside class="side" id="panel" aria-label="Fixes and explanation">${panels.cause()}</aside></div>`;
   const dataPanel = document.getElementById("data-panel");
   if (!example && report) {
     api(`/incidents/${encodeURIComponent(incident.artifact_id)}/similar`).then((matches) => {
@@ -816,20 +779,18 @@ async function renderIncident(id) {
     }).catch(() => { /* the incident is complete without this hint */ });
   }
   let current = null;
-  const markLine = (eventId, scroll = true) => {
+  const markLine = (eventId) => {
     current = eventId;
     dataPanel.querySelectorAll("tr[data-event]").forEach((row) => {
-      const match = row.dataset.event === eventId;
-      row.classList.toggle("selected", match);
-      if (match && scroll) row.scrollIntoView({ block: "nearest" });
+      row.classList.toggle("selected", row.dataset.event === eventId);
     });
   };
   const showOnMap = mountFailureMap(app.querySelector(".map"), { payload: p, report, data, onSelect: markLine });
   dataPanel.addEventListener("click", (event) => {
     const row = event.target.closest("tr[data-event]");
-    if (row && !event.target.closest("pre")) { markLine(row.dataset.event, false); showOnMap(row.dataset.event); }
+    if (row && !event.target.closest("pre")) { markLine(row.dataset.event); showOnMap(row.dataset.event); }
   });
-  const panel = document.getElementById("panel");
+  const panel = app.querySelector(".workspace");
   panel.addEventListener("click", (event) => {
     const button = event.target.closest("button[data-review-key]");
     if (!button || !report || button.disabled) return;
@@ -876,12 +837,13 @@ async function renderIncident(id) {
     } catch {
       // Keep the current decision visible even if storage is unavailable.
     }
-    panel.innerHTML = panels.cause();
+    document.getElementById("panel").innerHTML = panels.cause();
+    panel.querySelector(`[data-fix-key="${CSS.escape(key)}"][data-fix-decision="${decision}"]`)?.focus({ preventScroll: true });
   });
   app.querySelectorAll("[data-tab]").forEach((button) => button.addEventListener("click", () => {
     app.querySelectorAll("[data-tab]").forEach((b) => b.setAttribute("aria-selected", String(b === button)));
     dataPanel.innerHTML = panels[button.dataset.tab]();
-    if (current) markLine(current, false);
+    if (current) markLine(current);
   }));
 
   app.querySelectorAll("[data-download]").forEach((button) => button.addEventListener("click", () => {
@@ -998,7 +960,7 @@ function poll() {
 function renderHow() {
   const steps = [["Collect", "Copy the app log over SSH and read EC2 metrics from CloudWatch with a read-only role."],
     ["Clean and group", "Normalize formats, route events to layers, and group events close in time into incidents."],
-    ["Specialist agents", "A database agent and a VM agent each read only their layer's evidence."],
+    ["Specialist agents", "Database, VM and host agents each read only their own layer's evidence."],
     ["Correlate", "Link events across layers by time order, topology and shared components."],
     ["Report and verify", "The main agent names the root cause and fixes; code rejects any claim without a real log line."]];
   app.innerHTML = pageHead([["RootTrace", "#/"], ["How it works"]], "How it works", "From raw logs to a verified root cause in five steps.") +
@@ -1024,8 +986,7 @@ async function route() {
     app.innerHTML = failure(error);
   }
   updateCriticalAlert();
-  drawRecent();
-  document.getElementById("stage").scrollTop = 0;
+  scrollTo(0, 0);
   app.focus({ preventScroll: true });
 }
 app.addEventListener("click", (event) => {
@@ -1058,8 +1019,7 @@ async function checkBackend() {
 // ---------- theme ----------
 const SUN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';
 const MOON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>';
-const prefersDark = window.matchMedia("(prefers-color-scheme: dark)");
-const currentTheme = () => document.documentElement.dataset.theme || (prefersDark.matches ? "dark" : "light");
+const currentTheme = () => document.documentElement.dataset.theme || "light";
 function drawToggle() {
   const dark = currentTheme() === "dark";
   const button = document.getElementById("theme-toggle");
@@ -1072,7 +1032,6 @@ document.getElementById("theme-toggle").addEventListener("click", () => {
   try { localStorage.setItem("cloudrca-theme", next); } catch { /* the choice just is not remembered */ }
   drawToggle();
 });
-prefersDark.addEventListener("change", drawToggle);
 drawToggle();
 
 window.addEventListener("hashchange", route);
