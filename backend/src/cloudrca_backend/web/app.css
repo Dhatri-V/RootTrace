@@ -301,3 +301,4 @@ details.row-details > summary:hover { color: var(--ink); }
   .incident-rows td:nth-child(n + 3) { display: inline-block; margin-right: 12px; color: var(--muted); font-size: 13px; }
   .log-lines td:nth-child(3), .log-lines th:nth-child(3) { display: none; }
 }
+.similar li { overflow-wrap: anywhere; } .similar li + li { margin-top: 14px; } .similar p { margin: 0 0 10px; }

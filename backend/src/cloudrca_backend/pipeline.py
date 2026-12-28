@@ -23,6 +23,7 @@ from .correlation import CorrelationConfig, CorrelationGraph, CrossLayerCorrelat
 from .database_agent import DatabaseAgent
 from .hypervisor_agent import HypervisorAgent
 from .incident_grouping import CandidateIncident, GroupingConfig, IncidentGrouper
+from .knowledge import RetrievedChunk, SentenceTransformerEmbedder, SqliteKnowledgeRepository
 from .main_rca_agent import (
     MainRcaAgent,
     MainRcaError,
@@ -185,6 +186,9 @@ def _failed(error: str, artifacts: tuple[tuple[ArtifactKind, dict[str, object]],
     return AnalysisResult(status=JobStatus.FAILED, artifacts=artifacts, error=error)
 
 
+KnowledgeSearch = Callable[[str], tuple[RetrievedChunk, ...]]
+
+
 class RcaPipeline:
     """Run normalization, routing, specialists, grouping, correlation, main RCA, and reporting for one dataset."""
 
@@ -197,6 +201,7 @@ class RcaPipeline:
         grouping_config: GroupingConfig | None = None,
         correlation_config: CorrelationConfig | None = None,
         max_incidents: int = 10,
+        knowledge_search: KnowledgeSearch | None = None,
     ) -> None:
         if max_incidents < 1:
             raise ValueError("max_incidents must be at least one")
@@ -206,6 +211,7 @@ class RcaPipeline:
         self._grouper = IncidentGrouper(grouping_config or GroupingConfig())
         self._correlator = CrossLayerCorrelator(correlation_config or CorrelationConfig())
         self._max_incidents = max_incidents
+        self._knowledge_search = knowledge_search
         self._logger = structlog.get_logger("cloudrca.pipeline")
 
     def __call__(self, payload: dict[str, object]) -> AnalysisResult:
@@ -343,7 +349,7 @@ class RcaPipeline:
             result = agents.main_rca.analyze(
                 MainRcaRequest(
                     incident=incident, graph=graph, workflow=workflow, topology=topology,
-                    events=tuple(item.event for item in events), correlation_id=trace_id,
+                    events=tuple(item.event for item in events), correlation_id=trace_id, knowledge=self._knowledge(incident, signals),
                 )
             )
             finding_references = tuple(
@@ -376,6 +382,17 @@ class RcaPipeline:
         if workflow and workflow.status is not WorkflowStatus.SUCCESS and not explanation:
             explanation = f"Some specialists failed ({', '.join(failed_codes)})."
         return IncidentAnalysis(incident, events, IncidentOutcome.REPORTED, explanation, workflow, graph, report, signals, result.metadata)
+
+    def _knowledge(self, incident: CandidateIncident, signals: tuple[AnomalySignal, ...]) -> tuple[RetrievedChunk, ...]:
+        """Reference notes for the problems found; the analysis goes on without them if the search fails."""
+        if self._knowledge_search is None:
+            return ()
+        problems = [str(item.finding.get("error_type", "")) for item in incident.findings] + [item.observed for item in signals]
+        try:
+            return self._knowledge_search(" ".join(dict.fromkeys(problems))[:2_000])
+        except Exception as exc:
+            self._logger.warning("knowledge_search_failed", error_type=type(exc).__name__)
+            return ()
 
     @staticmethod
     def _status(analyses: list[IncidentAnalysis], configuration_error: str | None) -> tuple[JobStatus, str | None]:
@@ -463,6 +480,17 @@ class RcaPipeline:
         return artifacts
 
 
+def production_knowledge_search(environ: Mapping[str, str]) -> KnowledgeSearch | None:
+    """Search the notes built by ``cloudrca-knowledge-refresh``; off unless a database is configured."""
+    configured = environ.get("CLOUDRCA_KNOWLEDGE_DATABASE", "").strip()
+    if not configured:
+        return None
+    if not Path(configured).is_file():
+        raise SettingsError(f"CLOUDRCA_KNOWLEDGE_DATABASE not found: {configured}. Run cloudrca-knowledge-refresh first.")
+    repository, embedder = SqliteKnowledgeRepository(Path(configured)), SentenceTransformerEmbedder()
+    return lambda query: repository.retrieve(query, embedder, limit=3, max_characters=3_000)
+
+
 def build_production_pipeline(dataset_loader: DatasetLoader, environ: Mapping[str, str] | None = None) -> RcaPipeline:
     """Assemble the pipeline from environment configuration; LLM agents are created per job."""
     values = os.environ if environ is None else environ
@@ -476,4 +504,5 @@ def build_production_pipeline(dataset_loader: DatasetLoader, environ: Mapping[st
         lambda: production_agents(values),
         load_routing_config(values.get("CLOUDRCA_ROUTING_CONFIG", "config/routing/aiops2025.yaml")),
         max_incidents=limit,
+        knowledge_search=production_knowledge_search(values),
     )
