@@ -36,6 +36,15 @@ def test_api_serves_the_browser_console(tmp_path: Path) -> None:
     assert client.get("/healthz").json() == {"status": "ok"}
 
 
+def test_browsers_recheck_the_console_so_an_update_shows_at_once(tmp_path: Path) -> None:
+    client = TestClient(create_app(tmp_path / "jobs.sqlite3"))
+    for path in ("/ui/", "/ui/app.js", "/ui/app.css"):
+        response = client.get(path)
+        assert response.headers["cache-control"] == "no-cache"
+        unchanged = client.get(path, headers={"If-None-Match": response.headers["etag"]})
+        assert unchanged.status_code == 304 and unchanged.headers["cache-control"] == "no-cache"
+
+
 def test_saved_example_is_complete_labelled_and_needs_no_ai(tmp_path: Path) -> None:
     client = TestClient(create_app(tmp_path / "jobs.sqlite3"))
     example = json.loads(client.get("/ui/example.json").text)
