@@ -37,13 +37,35 @@ and `vm_disk_exhaustion` logs still contain server names such as `i-synthetic-vm
 
 ## Results
 
-**No accuracy result exists yet.** The comparison has not been run with working model access. Add scores here only from
-the exported result files of a real run.
+One real round ran on 29 December 2026. Both sides used `gemini-3.1-flash-lite`; RootTrace's specialists used
+`nvidia/nemotron-3.5-lightning:free`. The plain Gemini prompt was `v1`. All 30 answers arrived. The unedited files are
+[live-20261229.json](results/live-20261229.json) and [live-20261229.csv](results/live-20261229.csv).
+
+| | RootTrace | Plain Gemini |
+| --- | --- | --- |
+| Correct layer | 13 of 15 | 12 of 15 |
+| Correct layer and exact component name (the planned score) | **9 of 15 (60%)** | **5 of 15 (33%)** |
+| Correct layer and service, any form of its name (counted by hand afterwards) | 9 of 15 (60%) | 11 of 15 (73%) |
+| Typical time per scenario (median) | 71 s | 1 s |
+
+**This does not show that RootTrace is more accurate than plain Gemini.** The planned score needs the exact name, and
+the prompt never tells Gemini which form to use. Six of its answers had the right layer and service in another form, such as
+`orders-1` or `orders-service` for `orders`: `aiops_adservice_memory_stress`, `aiops_recommendation_pod_failure`,
+`lab_inventory_crash`, `lab_inventory_latency_timeout`, `lab_orders_crash` and `lab_orders_pool_exhaustion`.
+
+What RootTrace got wrong:
+
+- **It named the caller instead of the service that failed** in all four crash and latency scenarios (`lab_*_crash`,
+  `lab_*_latency_timeout`). Its written cause did mention the right service. This is the most important thing to fix.
+- `aiops_adservice_memory_stress`: blamed the VM instead of the application.
+- `splitwise_write_concurrency`: blamed the database instead of the application. Plain Gemini did the same.
+
+It is one round of 15 synthetic scenarios, so small differences can be chance. The score measures only the named cause. It does not
+measure what plain Gemini does not do: citing checked log lines, matching a deployment, or an approved and tested rollback.
 
 ## Gemini free-tier status and safety gate
 
-Free access and quotas depend on the Google project behind the key, and the free quota of the team's project has not
-been checked. See Google's [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing).
+Free access and quotas depend on the Google project behind the key, so check them again before each round. See Google's [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing).
 
 The evaluator makes no provider calls by default. `--live-gemini` is blocked unless a local, ignored
 `evaluation/gemini_free_tier_attestation.json` confirms all of the following, checked within the past 12 hours:
@@ -86,8 +108,8 @@ model, or insufficient-quota attestations are rejected before RootTrace or Gemin
 
 The plain Gemini adapter uses the same JSONL bytes and asks for one JSON diagnosis. Prompt `v1` is the original
 single-line root-cause request. Prompt `v2` adds chronology and explicitly distinguishes initiating causes from
-downstream symptoms, which is justified by the existing SQLite and microservices-lab scenarios. No live before/after
-score exists yet, so the effect of that refinement is unknown.
+downstream symptoms, which is justified by the existing SQLite and microservices-lab scenarios. Only `v1` has
+been run, so the effect of that refinement is unknown.
 
 ## Deterministic regression scorecard
 
