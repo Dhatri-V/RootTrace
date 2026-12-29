@@ -133,9 +133,6 @@ export function Columns({
                 y2={y(reference.value)}
                 className="reference"
               />
-              <text className="strong" x={width - RIGHT} y={y(reference.value) - 6} textAnchor="end">
-                {reference.label}
-              </text>
             </g>
           )}
           {mark && (
@@ -225,7 +222,7 @@ export function Lines({ series, start, end, height = 200, format = String, label
           ))}
           {Array.from({ length: count }, (_, i) => start + (span * i) / (count - 1)).map((t, i) => (
             <text key={t} x={x(t)} y={height - 8} textAnchor={i === 0 ? "start" : i === count - 1 ? "end" : "middle"}>
-              {clock(t)}
+              {clock(t, span / (count - 1) < 60_000)}
             </text>
           ))}
           {mark && mark.at >= start && mark.at <= end && (

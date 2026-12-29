@@ -60,6 +60,15 @@ def _watch(aws: FakeAws, monkeypatch: pytest.MonkeyPatch, sleeps: int, fail_firs
     return sent
 
 
+def test_missing_code_does_not_stop_the_analysis(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    def offline(command: list[str], **_options: object) -> None:
+        raise watch_cloudwatch.subprocess.CalledProcessError(128, command)
+
+    monkeypatch.setattr(watch_cloudwatch.subprocess, "run", offline)
+    watch_cloudwatch.fetch_code()
+    assert "Changed lines may be missing" in capsys.readouterr().err
+
+
 def test_a_healthy_shop_starts_nothing_and_reads_no_logs(monkeypatch: pytest.MonkeyPatch) -> None:
     aws = FakeAws([("OK", FIRED)])
     assert _watch(aws, monkeypatch, 5) == []

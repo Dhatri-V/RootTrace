@@ -224,6 +224,9 @@ export default function Overview({ data }) {
                   items={[
                     { name: "Cause found", color: "var(--s1)" },
                     ...(timed.some((r) => !r.explained) ? [{ name: "Not explained", color: "var(--bad)" }] : []),
+                    ...(typical === null
+                      ? []
+                      : [{ name: `Median ${duration(typical)}`, color: "var(--soft)", dash: true }]),
                   ]}
                 />
               }
@@ -235,7 +238,7 @@ export default function Overview({ data }) {
                   format={duration}
                   axisFormat={(v) => `${v / 1000} s`}
                   onPick={(item) => open(item.key)}
-                  reference={typical === null ? undefined : { value: typical, label: `Median ${duration(typical)}` }}
+                  reference={typical === null ? undefined : { value: typical }}
                   items={timed.map((r, i) => ({
                     key: r.id,
                     label: r.at === null ? "" : i && day(timed[i - 1].at) === day(r.at) ? clock(r.at) : day(r.at),

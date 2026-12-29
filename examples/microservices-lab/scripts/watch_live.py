@@ -91,7 +91,7 @@ def watch(
                 records, count = collect_window(logs, max(earliest, end - LOOKBACK), end)
                 job_id = start_analysis(api, records)
                 print(f"Sent {len(records)} live records ({count} errors). Analysis started: {job_id}", flush=True)
-                print(f"Follow it at {api}/ui/#/incidents", flush=True)
+                print(f"Follow it at {api}/app/#/incidents", flush=True)
                 if once:
                     return
                 sleep(cooldown)

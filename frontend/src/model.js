@@ -65,7 +65,12 @@ export function incidentRows(artifacts, history) {
       const past = known.get(id);
       return {
         id,
-        at: ms(payload.timestamp || payload.time_window?.start),
+        // The logs start before the failure does, so the first error is the better time.
+        at: ms(
+          payload.deployment_evidence?.matches?.[0]?.errors?.[0]?.timestamp ||
+            payload.timestamp ||
+            payload.time_window?.start,
+        ),
         service: payload.root_cause_component?.component_id || past?.service || null,
         layer: payload.root_cause_component?.layer || payload.layer || null,
         title: past?.error?.replaceAll("#", "…") || payload.summary || "Not explained",
