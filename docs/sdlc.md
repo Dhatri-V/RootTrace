@@ -40,6 +40,24 @@ flowchart LR
 
 The shop has three small services (gateway, orders, inventory). RootTrace is a separate app that reads the shop's logs. Specialist agents check the database, VM and hypervisor layers, and a main agent writes the report. Plain code then checks the report against the evidence.
 
+```mermaid
+flowchart LR
+  subgraph AWS
+    Shop["Shop: gateway, orders, inventory"] --> Orders[("Live orders (OLTP)")]
+    Shop --> CloudWatch["CloudWatch logs and alarm"]
+  end
+  subgraph RootTrace
+    Agents["Database, VM and hypervisor agents"] --> Main["Main agent writes the report"]
+    Main --> Checks["Plain code checks the evidence and finds the commit"]
+    Checks --> Console["Console: an engineer approves"]
+    Console --> History[("Incident history (OLAP)")]
+  end
+  CloudWatch -- "logs, secrets hidden" --> Agents
+  Console -- "roll back" --> Shop
+  Console -- "fix pull request" --> GitHub
+  GitHub -- "test and deploy" --> Shop
+```
+
 The two kinds of data are kept apart:
 
 - **OLTP (live transactions):** the shop's orders. Many small writes that must be fast and correct.
@@ -67,7 +85,9 @@ The shop sends its logs to CloudWatch. An alarm fires when three orders fail wit
 
 - **Checked, not trusted:** a report that cites unknown evidence is rejected. So is one that blames an error that had already cleared. The AI must correct it, or the analysis fails.
 - **Real example:** on 28 December we stopped the orders service on AWS. The AI first blamed old out-of-stock errors. RootTrace rejected that, and the accepted report named the orders service refusing connections. It took two corrections.
+- **Commit matching (#80):** fixed rules, not the AI, link the failure to a recent deployment and show its commit, author and changed lines. It is a suspicion, not proof.
 - **Approved rollback (#79):** fixed rules decide if a rollback is safe, one person approves, and test orders before and after show whether the shop recovered. The GitHub login is optional; without it, RootTrace must stay on a trusted network ([#36](https://github.com/Dhatri-V/RootTrace/issues/36)).
+- **Fix pull request (#88):** only after a rollback has worked, and only when an engineer approves, RootTrace opens a pull request that undoes the bad commit. It never merges.
 
 ## 8. Learn
 
