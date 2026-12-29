@@ -12,6 +12,7 @@ from fastapi import FastAPI, HTTPException
 
 SERVICE_NAME = os.getenv("SERVICE_NAME", "orders")
 INVENTORY_URL = os.getenv("INVENTORY_URL", "http://localhost:8002").rstrip("/")
+CURRENCY = "INR"
 logger = configure_logging(SERVICE_NAME)
 app = FastAPI(title="Orders Service", lifespan=database_lifespan)
 install_request_logging(app, SERVICE_NAME)
@@ -142,10 +143,10 @@ def create_order(order: OrderRequest) -> OrderResponse:
         with database_connection() as connection:
             connection.execute(
                 """
-                INSERT INTO orders (order_id, sku, quantity)
-                VALUES (?, ?, ?)
+                INSERT INTO orders (order_id, sku, quantity, currency)
+                VALUES (?, ?, ?, ?)
                 """,
-                (order_id, order.sku, order.quantity),
+                (order_id, order.sku, order.quantity, CURRENCY),
             )
             created_at = connection.execute(
                 "SELECT created_at FROM orders WHERE order_id = ?",
