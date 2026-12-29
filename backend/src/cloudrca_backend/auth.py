@@ -30,9 +30,9 @@ SESSION_LENGTH = timedelta(hours=8)
 MIN_SECRET_CHARACTERS = 32
 CALLBACK_PATH = "/auth/github/callback"
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
-# Everything else needs a signed-in team member. Live logs check their own key.
+# Everything else needs a signed-in team member. Live logs and deployment records check their own key.
 OPEN_PATHS = {
-    "/", "/healthz", "/readyz", "/api/v1/logs", "/auth/github", CALLBACK_PATH, "/auth/me", "/auth/logout",
+    "/", "/healthz", "/readyz", "/api/v1/logs", "/api/v1/deployments", "/auth/github", CALLBACK_PATH, "/auth/me", "/auth/logout",
 }
 # What a watcher needs to start an analysis, and nothing more.
 WATCHER_PATHS = re.compile(r"/api/v1/datasets(/[^/]+/analysis)?")

@@ -149,6 +149,13 @@ def test_a_watcher_key_starts_an_analysis_and_nothing_else(app: FastAPI) -> None
         assert client.request(method, path, headers={"X-API-Key": KEYS["shop"]}).status_code == 401
 
 
+def test_deployment_records_need_their_key_even_with_login_on(app: FastAPI) -> None:
+    client = TestClient(app)
+    record = {"service": "orders", "version": "v1", "commit": "abcdef0", "author": "A", "deployed_at": "2026-12-28T10:00:00Z", "files_changed": []}
+    assert client.post("/api/v1/deployments", json=record).status_code == 401
+    assert client.post("/api/v1/deployments", json=record, headers={"X-API-Key": KEYS["shop"]}).status_code == 200
+
+
 def test_the_watch_scripts_send_their_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "examples" / "microservices-lab"))
     for name in [item for item in sys.modules if item == "scripts" or item.startswith("scripts.")]:

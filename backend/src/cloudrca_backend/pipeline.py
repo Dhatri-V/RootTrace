@@ -21,6 +21,7 @@ from .api import AnalysisResult, ArtifactKind, JobStatus
 from .contracts import EvidenceKind, EvidenceReference, Layer, Severity, TimeWindow, TopologyRelationship
 from .correlation import CorrelationConfig, CorrelationGraph, CrossLayerCorrelator
 from .database_agent import DatabaseAgent
+from .deployment_correlation import Lookup, correlate
 from .hypervisor_agent import HypervisorAgent
 from .incident_grouping import CandidateIncident, GroupingConfig, IncidentGrouper
 from .knowledge import RetrievedChunk, SentenceTransformerEmbedder, SqliteKnowledgeRepository
@@ -42,7 +43,7 @@ from .orchestration import (
     SpecialistWorkflowResult,
     WorkflowStatus,
 )
-from .reporting import ReportContext, ReportIntegrityError, render_markdown
+from .reporting import ReportContext, ReportIntegrityError, render_deployments, render_markdown
 from .routing import (
     RoutedEvent,
     RoutingConfig,
@@ -53,6 +54,7 @@ from .routing import (
     route_and_resolve,
 )
 from .settings import SettingsError, load_settings
+from .source_diff import add_source, safe_text
 from .specialist_runtime import (
     JCodeCliTransport,
     SpecialistExecutionMetadata,
@@ -198,6 +200,9 @@ class RcaPipeline:
         agent_factory: AgentFactory,
         routing_config: RoutingConfig,
         *,
+        deployment_lookup: Lookup | None = None,
+        source_root: Path | None = None,
+        lookback_hours: int = 24,
         grouping_config: GroupingConfig | None = None,
         correlation_config: CorrelationConfig | None = None,
         max_incidents: int = 10,
@@ -205,6 +210,11 @@ class RcaPipeline:
     ) -> None:
         if max_incidents < 1:
             raise ValueError("max_incidents must be at least one")
+        if not 1 <= lookback_hours <= 8760:
+            raise ValueError("Deployment lookback must be between 1 and 8760 hours")
+        self._deployment_lookup = deployment_lookup
+        self._source_root = source_root
+        self._lookback_hours = lookback_hours
         self._dataset_loader = dataset_loader
         self._agent_factory = agent_factory
         self._routing_config = routing_config
@@ -284,8 +294,25 @@ class RcaPipeline:
         status, error = self._status(analyses, configuration_error)
         summary["status"] = status.value
         artifacts = [(ArtifactKind.RUN, summary), *event_artifacts]
+        deadline = time.monotonic() + 5
+        budget = 10
         for analysis in analyses:
-            artifacts.extend(self._artifacts(analysis, dataset_id))
+            evidence = correlate((item.event for item in analysis.events), self._deployment_lookup, self._lookback_hours)
+            for match in evidence.matches:
+                for related in match.errors:
+                    related.message = safe_text(related.message)
+                if budget:
+                    add_source(match, self._source_root, deadline)
+                    budget -= 1
+            items = self._artifacts(analysis, dataset_id)
+            for kind, body in items:
+                if kind in (ArtifactKind.INCIDENT, ArtifactKind.REPORT):
+                    body["deployment_evidence"] = evidence.model_dump(
+                        mode="json", exclude={"matches": {"__all__": {"deployment": {"diff"}}}}
+                    )
+                if kind == ArtifactKind.REPORT:
+                    body["markdown"] = str(body["markdown"]) + render_deployments(evidence)
+            artifacts.extend(items)
         self._logger.info("rca_pipeline_completed", dataset_id=dataset_id, status=status.value, outcomes=dict(outcomes))
         return AnalysisResult(status=status, artifacts=tuple(artifacts), error=error)
 
@@ -491,7 +518,9 @@ def production_knowledge_search(environ: Mapping[str, str]) -> KnowledgeSearch |
     return lambda query: repository.retrieve(query, embedder, limit=3, max_characters=3_000)
 
 
-def build_production_pipeline(dataset_loader: DatasetLoader, environ: Mapping[str, str] | None = None) -> RcaPipeline:
+def build_production_pipeline(
+    dataset_loader: DatasetLoader, environ: Mapping[str, str] | None = None, *, deployment_lookup: Lookup | None = None
+) -> RcaPipeline:
     """Assemble the pipeline from environment configuration; LLM agents are created per job."""
     values = os.environ if environ is None else environ
     max_incidents = values.get("CLOUDRCA_PIPELINE_MAX_INCIDENTS", "10").strip()
@@ -499,10 +528,17 @@ def build_production_pipeline(dataset_loader: DatasetLoader, environ: Mapping[st
         limit = int(max_incidents)
     except ValueError as exc:
         raise SettingsError(f"Invalid integer pipeline configuration: CLOUDRCA_PIPELINE_MAX_INCIDENTS={max_incidents!r}") from exc
+    try:
+        hours = int(values.get("CLOUDRCA_DEPLOYMENT_LOOKBACK_HOURS", "24"))
+    except ValueError as exc:
+        raise SettingsError("CLOUDRCA_DEPLOYMENT_LOOKBACK_HOURS must be an integer") from exc
     return RcaPipeline(
         dataset_loader,
         lambda: production_agents(values),
         load_routing_config(values.get("CLOUDRCA_ROUTING_CONFIG", "config/routing/aiops2025.yaml")),
+        deployment_lookup=deployment_lookup,
+        source_root=Path(values["CLOUDRCA_SOURCE_ROOT"]) if values.get("CLOUDRCA_SOURCE_ROOT") else None,
+        lookback_hours=hours,
         max_incidents=limit,
         knowledge_search=production_knowledge_search(values),
     )

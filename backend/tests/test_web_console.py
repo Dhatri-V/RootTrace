@@ -130,6 +130,32 @@ def test_sample_incident_provides_fields_for_severity_and_impact(
     assert len(error_or_critical) == 2
 
 
+def test_deployment_in_report_and_console(tmp_path: Path, scripted_jcode: Any, agents_for: Any) -> None:
+    database = tmp_path / "jobs.sqlite3"
+    repository = JobRepository(database)
+    runner = RcaPipeline(repository.dataset_content, lambda: agents_for(scripted_jcode()),
+                         load_routing_config(ROUTING_PATH), deployment_lookup=repository.latest_deployment)
+    from secrets import token_urlsafe
+
+    key = token_urlsafe()
+    client = TestClient(create_app(database, runner, ingest_keys={"demo": key}))
+    client.headers["X-API-Key"] = key
+    record = {"service": "redis", "services_changed": ["redis"], "version": "v1", "author": "Tester", "commit": "123abcd",
+              "files_changed": [], "deployed_at": "2026-10-30T10:02:00Z"}
+    assert client.post("/api/v1/deployments", json=record).status_code == 200
+    data = client.post("/api/v1/datasets", files={"file": ("events.jsonl", SAMPLE_PATH.read_bytes())}).json()
+    job = client.post(f"/api/v1/datasets/{data['dataset_id']}/analysis").json()
+    artifacts = client.get(f"/api/v1/analysis-jobs/{job['job_id']}/artifacts").json()
+    report = next(a["payload"] for a in artifacts if a["kind"] == "report")
+    incident = next(a["payload"] for a in artifacts if a["kind"] == "incident")
+    assert report["deployment_evidence"] == incident["deployment_evidence"]
+    assert report["deployment_evidence"]["matches"][0]["elapsed_seconds"] == 45
+    assert "123abcd" in report["markdown"] and "Source diff unavailable" in report["markdown"]
+    script = client.get("/ui/app.js").text
+    for marker in ("deploymentPanel(p.deployment_evidence", 'if (!evidence) return ""', "esc(line.text)", "esc(e.message)", "esc(e.event_id)"):
+        assert marker in script
+
+
 def test_incident_page_offers_an_approved_rollback(tmp_path: Path) -> None:
     client = TestClient(create_app(tmp_path / "jobs.sqlite3"))
     script = client.get("/ui/app.js").text

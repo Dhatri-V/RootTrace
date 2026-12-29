@@ -129,3 +129,28 @@ def test_sqs_queue_sends_only_the_job_id_and_parses_messages() -> None:
     queue.release("h1")
     assert client.calls[-1] == ("visibility", {"QueueUrl": "https://sqs.example/q", "ReceiptHandle": "h1", "VisibilityTimeout": 0})
     assert queue.ready() is False
+
+def test_worker_deployment_evidence_without_llm(tmp_path: Path) -> None:
+    from cloudrca_backend.pipeline import build_production_pipeline
+
+    db = tmp_path / "api.sqlite3"
+    queue = MemoryQueue()
+    from secrets import token_urlsafe
+
+    key = token_urlsafe()
+    client = TestClient(create_app(db, queue=queue, ingest_keys={"demo": key}))
+    client.headers["X-API-Key"] = key
+    samples = Path("config/samples")
+    for line in (samples / "deployments.jsonl").read_text().splitlines():
+        assert client.post("/api/v1/deployments", json=json.loads(line)).status_code == 200
+    content = (samples / "deployment_errors.jsonl").read_bytes()
+    dataset = client.post("/api/v1/datasets", files={"file": ("demo.jsonl", content)}).json()
+    client.post(f"/api/v1/datasets/{dataset['dataset_id']}/analysis")
+    repo = JobRepository(db)
+    runner = build_production_pipeline(repo.dataset_content, {}, deployment_lookup=repo.latest_deployment)
+    process(queue.pending[0], repo, runner, queue)
+    incident = client.get("/api/v1/incidents").json()["items"][0]["payload"]
+    assert incident["analysis_outcome"] == "not_analyzed"
+    match = incident["deployment_evidence"]["matches"][0]
+    assert match["service"] == "orders" and match["elapsed_seconds"] == 240
+    assert match["comparison"] == "Source diff unavailable"

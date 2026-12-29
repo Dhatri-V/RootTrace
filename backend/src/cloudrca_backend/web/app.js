@@ -690,6 +690,24 @@ async function renderSimilar(matches) {
       <div>${approvedText}</div></li>`;
   }).join("")}</ul></div>`;
 }
+function deploymentPanel(evidence) {
+  if (!evidence) return "";
+  const cards = (evidence.matches || []).map(({ service, deployment, reasons, comparison, lines, errors }) => {
+    const changes = lines.map((line) => {
+      const number = line.new_line ? "+" + line.new_line : "-" + line.old_line;
+      const trace = line.references.length ? " [trace: " + line.references.join(", ") + "]" : "";
+      return `<span class="${line.references.length ? "trace-hit" : ""}">${esc(line.path)}:${esc(number)}  ${esc(line.text)}${esc(trace)}</span>`;
+    }).join("\n");
+    return `<article><h3>${esc(service)} &middot; ${esc(deployment.version)}</h3>
+      <p>Suspected commit <code>${esc(deployment.commit)}</code> &middot; ${esc(deployment.author)} &middot; ${esc(deployment.deployed_at)}</p>
+      <p>${reasons.map(esc).join(" &middot; ")}</p>
+      <p>Changed files: ${(deployment.files_changed || []).map(esc).join(", ") || "(none)"}</p>
+      <details open><summary>${esc(comparison)}</summary>
+      ${changes ? `<pre>${changes}</pre>` : ""}</details>
+      <h4>Related incident errors</h4>${errors.map((e) => `<pre>${esc(e.timestamp)} [${esc(e.event_id)}] ${esc(e.message)}</pre>`).join("")}</article>`;
+  });
+  return `<section class="deployment"><h2>${esc(evidence.status)}</h2>${cards.join("")}</section>`;
+}
 const ROLLBACK_RESULT = {
   recovered: ["ok", "Recovered"], not_recovered: ["bad", "Not recovered"], blocked: ["bad", "Stopped: needs an engineer"],
   unknown: ["warn", "Result not known yet"], unsafe: ["warn", "Automatic rollback is not safe here"], unavailable: ["warn", "Rollback is not available right now"],
@@ -713,8 +731,7 @@ function rollbackHtml(rollback) {
     ? `<div><button type="button" class="btn primary" data-rollback="${esc(change.version)}">${step === "blocked" ? "Approve and try again" : `Approve and undo ${esc(change.version)}`}</button></div>`
     : "";
   return `<div class="root"><h3>Roll back the bad deployment</h3><div class="stack">${banner}${running}${facts}${checks ? `<ul class="plain">${checks}</ul>` : ""}${button}<div id="rollback-error" class="alert warn" role="alert" hidden></div></div></div>`;
-}
-async function renderIncident(id) {
+}async function renderIncident(id) {
   const incidentRenderGeneration = (state.incidentRenderGeneration = (state.incidentRenderGeneration || 0) + 1);
   app.innerHTML = pageHead([["RootTrace", "#/"], ["Incidents", "#/incidents"], ["Incident"]], "Incident") + loading();
   const example = id === "example" ? await loadExample() : null;
@@ -897,7 +914,7 @@ async function renderIncident(id) {
   ].map((fact) => `<span>${fact}</span>`).join("");
   app.innerHTML = pageHead([["RootTrace", "#/"], ["Incidents", "#/incidents"], [title]], title, `<span class="facts">${facts}</span>`, `${download}${example ? "" : replay}`) +
     (example ? `<div class="alert info">${ICON.info}<div><b>Saved example, not a live analysis</b>A real RootTrace result for the made-up sample incident, saved on ${esc(when(example.analyzed_at))} UTC. No AI is running now.</div></div>` : "") +
-    `<div class="workspace"><div class="trace">${failureMap()}
+    `<div class="workspace"><div class="trace">${failureMap()}${deploymentPanel(p.deployment_evidence || report?.deployment_evidence)}
       <section class="data"><div class="tabs" role="tablist">${tabs.map(([key, label], i) => `<button role="tab" data-tab="${key}" aria-selected="${i === 0}">${esc(label)}</button>`).join("")}</div><div class="tab-panel" id="data-panel">${panels[tabs[0][0]]()}</div></section></div>
       <aside class="cause" id="panel" aria-label="Root cause and fixes">${panels.cause()}</aside></div>`;
   const dataPanel = document.getElementById("data-panel");

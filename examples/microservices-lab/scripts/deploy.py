@@ -183,7 +183,9 @@ def _swap_code(incoming: Path) -> None:
     for old in APP.iterdir():
         if old.name in KEPT:
             continue
-        if old.is_dir() and not old.is_symlink():
+        if old.is_junction():
+            old.rmdir()  # Remove the Windows junction, never its target.
+        elif old.is_dir() and not old.is_symlink():
             shutil.rmtree(old)
         else:
             old.unlink()
@@ -200,6 +202,15 @@ def _release(commit: str, ports: dict[str, int], history: list[Record], extra: R
             raise DeployError(f"Port {port} is used by something else. Stop it, or use --port-offset.")
     previous = history[-1]["commit"] if history else None
     files, services = _changes(previous, commit)
+    # The lab runs without the backend virtualenv. Use only the shared stdlib helper.
+    diff = ""
+    if previous and files:
+        sys.path.insert(0, str(LAB.parents[1] / "backend" / "src" / "cloudrca_backend"))
+        try:
+            from roottrace_diff import capture
+            diff = capture(LAB, previous, commit, files)
+        finally:
+            sys.path.pop(0)
     record: Record = {
         "service": LAB.name,
         "version": f"v{len(history) + 1}",
@@ -208,6 +219,7 @@ def _release(commit: str, ports: dict[str, int], history: list[Record], extra: R
         "summary": _git("log", "-1", "--format=%s", commit).decode().strip(),
         "deployed_at": "",
         "files_changed": files,
+        "diff": diff,
         "services_changed": services,
         "previous_commit": previous,
         **extra,
@@ -263,6 +275,11 @@ def rollback(ports: dict[str, int], expected: str | None = None) -> Record:
         return _release(target["commit"], ports, history, extra)
 
 
+def _print(record: Record) -> None:
+    """Leave the diff in changes.jsonl: AWS cuts long output, and RootTrace's rollback must read every record."""
+    print(json.dumps({name: value for name, value in record.items() if name != "diff"}))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port-offset", type=int, default=0, help="add this to every port, to run beside another shop")
@@ -274,12 +291,15 @@ def main() -> int:
     commands.add_parser("history", help="print every change record")
     commands.add_parser("stop", help="stop the shop and keep its data")
     args = parser.parse_args()
-    signal.signal(signal.SIGTERM, lambda _signal, _frame: sys.exit(143))  # leave through the lock's cleanup
+    # Exit through the deployment record and lock cleanup on a graceful interruption.
+    signal.signal(signal.SIGTERM, lambda signum, _frame: sys.exit(128 + signum))
+    if os.name == "nt":
+        signal.signal(signal.SIGBREAK, lambda signum, _frame: sys.exit(128 + signum))
     ports = {name: port + args.port_offset for name, port in SERVICES.items()}
     try:
         if args.command == "history":
             for item in records():
-                print(json.dumps(item))
+                _print(item)
             return 0
         if args.command == "stop":
             with _lock():
@@ -289,7 +309,7 @@ def main() -> int:
     except DeployError as error:
         print(error, file=sys.stderr)
         return 1
-    print(json.dumps(record))
+    _print(record)
     if not record["healthy"]:
         print(f"{record['version']} did not start; see {APP / 'logs'}. Run rollback to restore the shop.", file=sys.stderr)
         return 1

@@ -313,3 +313,10 @@ details.row-details > summary:hover { color: var(--ink); }
   .log-lines td:nth-child(3), .log-lines th:nth-child(3) { display: none; }
 }
 .similar li { overflow-wrap: anywhere; } .similar li + li { margin-top: 14px; } .similar p { margin: 0 0 10px; }
+
+.deployment { min-width: 0; order: 0; padding: 1rem; overflow-wrap: anywhere; }
+.deployment article { border-top: 1px solid currentColor; margin-top: .75rem; }
+.deployment pre { max-height: 18rem; overflow: auto; white-space: pre-wrap; padding: .75rem; background: #7888a218; }
+.deployment .trace-hit { background: #eba62542; font-weight: 700; }
+.deployment summary { cursor: pointer; }
+@media (max-width: 1100px) { .deployment { order: 2; } }
