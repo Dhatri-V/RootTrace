@@ -1226,6 +1226,34 @@ async function openConsole() {
   route();
 }
 
+// ---------- history ----------
+const unknown = '<span class="muted">Unknown</span>';
+function recoveryTime(seconds) {
+  if (seconds == null) return unknown;
+  const total = Math.round(seconds);
+  return total < 60 ? `${total} s` : `${Math.floor(total / 60)} min ${total % 60} s`;
+}
+async function renderHistory() {
+  const head = pageHead([["RootTrace", "#/"], ["History"]], "History", "What broke most often, and which fix worked. The same logs analyzed again count once.");
+  app.innerHTML = head + loading();
+  const { incidents, explained, causes, fixes, recent } = await api("/history");
+  const table = (columns, rows, empty) => rows.length
+    ? `<div class="table-wrap"><table><thead><tr>${columns.map((name) => `<th>${name}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`
+    : `<div class="empty">${empty}</div>`;
+  const text = (value) => (value ? esc(value) : unknown);
+  const result = { true: status("ok", "Recovered"), false: status("bad", "Not recovered") };
+  app.innerHTML = head +
+    container("Which fix worked", table(["Fix", "Error", "Worked", "Average time to recover"], fixes.map((fix) =>
+      `<tr><td>${esc(fix.fix)}</td><td>${text(fix.error)}</td><td>${fix.recovered} of ${fix.tried} (${Math.round((100 * fix.recovered) / fix.tried)}%)</td><td>${recoveryTime(fix.recovery_seconds)}${fix.timed && fix.timed < fix.recovered ? ` <span class="muted">(${fix.timed} timed)</span>` : ""}</td></tr>`),
+      "No fix has been tried yet. An approved rollback appears here."), { flush: true }) +
+    container("Most common causes", table(["Where it started", "Layer", "Error", "Incidents"], causes.map((cause) =>
+      `<tr><td>${text(cause.service)}</td><td>${cause.layer ? esc(layerName(cause.layer)) : unknown}</td><td>${text(cause.error)}</td><td>${cause.incidents}</td></tr>`),
+      "No incident has been explained yet."), { counter: `${explained} of ${incidents} incidents explained`, flush: true }) +
+    container("Incidents", table(["Started (UTC)", "Cause", "Commit", "Fix", "Result", "Time to recover"], recent.map((row) =>
+      `<tr data-href="#/incidents/${esc(row.artifact_id)}"><td>${esc(when(row.occurred_at))}</td><td><a href="#/incidents/${esc(row.artifact_id)}">${row.cause ? esc(row.cause) : "Cause not found"}</a></td><td class="mono">${row.commit_id ? esc(row.commit_id.slice(0, 7)) : unknown}</td><td>${row.fix ? esc(row.fix) : '<span class="muted">None recorded</span>'}</td><td>${result[row.recovered] || unknown}</td><td>${recoveryTime(row.recovery_seconds)}</td></tr>`),
+      "No incidents yet."), { flush: true });
+}
+
 // ---------- router ----------
 async function route() {
   clearInterval(state.poller);
@@ -1240,6 +1268,7 @@ async function route() {
     else if (section === "analyze") { renderAnalyze(); if (state.analysis?.job && ["queued", "running"].includes(state.analysis.job.status)) poll(); }
     else if (section === "how") renderHow();
     else if (section === "team") await renderTeam();
+    else if (section === "history") await renderHistory();
     else await renderDashboard();
   } catch (error) {
     app.innerHTML = failure(error);

@@ -43,7 +43,7 @@ The shop has three small services (gateway, orders, inventory). RootTrace is a s
 The two kinds of data are kept apart:
 
 - **OLTP (live transactions):** the shop's orders. Many small writes that must be fast and correct.
-- **OLAP (analysis):** the incident history. Fewer, larger questions, such as "which fix worked for this error?" This part is planned in #69.
+- **OLAP (analysis):** the incident history. Fewer, larger questions, such as "which fix worked for this error?" They are answered from their own table on the console's History page.
 
 Keeping them apart means heavy analysis never slows down customers' orders.
 
