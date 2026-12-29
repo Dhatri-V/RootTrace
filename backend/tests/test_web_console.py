@@ -95,17 +95,6 @@ def test_browser_console_includes_severity_and_business_impact_summary(tmp_path:
         assert marker in js
 
 
-def test_browser_console_exposes_rollback_states_and_recovery_evidence(tmp_path: Path) -> None:
-    js = TestClient(create_app(tmp_path / "rollback-ui.sqlite3")).get("/ui/app.js").text
-    for marker in (
-        "Unsafe — rollback prevented", "Rollback in progress", "Rollback failed",
-        "Rolled back — recovery unverified", "Recovered", "Not recovered",
-        "safety_reasons", "before_error_rate", "after_error_rate", "test_orders",
-        "data-rollback-start", "Engineer attention required",
-    ):
-        assert marker in js
-
-
 def test_sample_incident_provides_fields_for_severity_and_impact(
     tmp_path: Path, scripted_jcode: Any, agents_for: Any
 ) -> None:

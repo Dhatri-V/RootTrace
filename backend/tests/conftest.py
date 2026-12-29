@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import base64
 import json
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import polars as pl
 import pytest
@@ -16,7 +15,6 @@ from cloudrca_backend.contracts import Layer
 from cloudrca_backend.database_agent import DatabaseAgent
 from cloudrca_backend.hypervisor_agent import HypervisorAgent
 from cloudrca_backend.main_rca_agent import MainRcaAgent
-from cloudrca_backend.orchestration import SpecialistAgent
 from cloudrca_backend.pipeline import AnalysisAgents
 from cloudrca_backend.specialist_runtime import (
     JCodeResponse,
@@ -26,8 +24,6 @@ from cloudrca_backend.specialist_runtime import (
     TokenUsage,
 )
 from cloudrca_backend.vm_agent import VMAgent
-from fastapi.testclient import TestClient
-from itsdangerous import TimestampSigner
 
 FIXTURES = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "aiops2025"
 MARKERS = {
@@ -74,16 +70,12 @@ def _database_analysis(payload: dict[str, Any]) -> dict[str, Any]:
 def _report(payload: dict[str, Any]) -> dict[str, Any]:
     incident = payload["incident"]
     component = next(
-        (item for item in incident["affected_components"] if item["layer"] == "database"),
-        incident["affected_components"][0],
+        (item for item in incident["affected_components"] if item["layer"] == "database"), incident["affected_components"][0]
     )
     first = payload["events"][0] if payload.get("events") else payload["correlation_graph"]["nodes"][0]
     node = {"event_id": first["event_id"], "timestamp": first["timestamp"]}
     evidence = [{"evidence_id": "cite-event", "kind": "event", "reference_id": node["event_id"]}]
-    evidence += [
-        {"evidence_id": f"cite-{item['finding_id']}", "kind": "finding", "reference_id": item["finding_id"]}
-        for item in incident["findings"]
-    ]
+    evidence += [{"evidence_id": f"cite-{item['finding_id']}", "kind": "finding", "reference_id": item["finding_id"]} for item in incident["findings"]]
     return {
         "incident_id": incident["incident_id"],
         "probable_root_cause": f"Possible degradation of {component['component_id']} (scripted test response)",
@@ -103,10 +95,7 @@ def _report(payload: dict[str, Any]) -> dict[str, Any]:
         "alternative_hypotheses": [
             {
                 "summary": "An alternative layer may be responsible (scripted test response)",
-                "layer": next(
-                    (item["layer"] for item in incident["affected_components"] if item["layer"] != component["layer"]),
-                    component["layer"],
-                ),
+                "layer": next((item["layer"] for item in incident["affected_components"] if item["layer"] != component["layer"]), component["layer"]),
                 "component": None,
                 "confidence": {"score": 0.2, "level": "low"},
                 "evidence": evidence[:1],
@@ -154,33 +143,20 @@ class _Session:
 
     def complete(self, prompt: str, timeout_seconds: float) -> JCodeResponse:
         del timeout_seconds
-        return JCodeResponse(
-            text=self._transport.respond(prompt), session_id="scripted", model="scripted", usage=self._transport.usage
-        )
+        return JCodeResponse(text=self._transport.respond(prompt), session_id="scripted", model="scripted", usage=self._transport.usage)
 
 
 def runtime_config(model: str) -> SpecialistRuntimeConfig:
     return SpecialistRuntimeConfig(
-        jcode_binary="jcode",
-        provider_profile="test",
-        provider_base_url="http://localhost:11434/v1",
-        model=model,
-        timeout_seconds=5,
-        max_events=100,
-        max_prompt_characters=200_000,
-        max_repair_attempts=1,
-        prompt_version="test-v1",
+        jcode_binary="jcode", provider_profile="test", provider_base_url="http://localhost:11434/v1", model=model,
+        timeout_seconds=5, max_events=100, max_prompt_characters=200_000, max_repair_attempts=1, prompt_version="test-v1",
     )
 
 
 def scripted_agents(transport: ScriptedJCode) -> AnalysisAgents:
     runtime = SpecialistRuntime(runtime_config("qwen-test"), transport)
     return AnalysisAgents(
-        specialists={
-            Layer.DATABASE: cast(SpecialistAgent, DatabaseAgent(runtime)),
-            Layer.VM: cast(SpecialistAgent, VMAgent(runtime)),
-            Layer.HYPERVISOR: cast(SpecialistAgent, HypervisorAgent(runtime)),
-        },
+        specialists={Layer.DATABASE: DatabaseAgent(runtime), Layer.VM: VMAgent(runtime), Layer.HYPERVISOR: HypervisorAgent(runtime)},
         main_rca=MainRcaAgent(runtime_config("glm-test"), transport),
     )
 
@@ -208,43 +184,3 @@ def agents_for() -> Callable[[ScriptedJCode], AnalysisAgents]:
 @pytest.fixture
 def scripted_jcode() -> type[ScriptedJCode]:
     return ScriptedJCode
-
-
-def signed_test_cookie(app: Any, github_id: int = 987654321, role: str = "admin") -> str:
-    from cloudrca_backend.auth import members
-    from sqlalchemy import update
-
-    repository = app.state.auth_repository
-    login = "test-admin" if github_id == 987654321 else f"test-{github_id}"
-    display = "Test Admin" if github_id == 987654321 else f"Test {github_id}"
-    principal = repository.upsert_identity({"id": github_id, "login": login, "name": display})
-    with repository.engine.begin() as connection:
-        connection.execute(update(members).where(members.c.github_id == principal.github_id).values(role=role))
-    session_id, session_token = repository.issue_session(principal.github_id)
-    middleware = next(item for item in app.user_middleware if item.cls.__name__ == "SessionMiddleware")
-    session = {
-        "github_id": principal.github_id,
-        "session_id": session_id,
-        "session_token": session_token,
-        "csrf_token": "test-csrf-token",
-    }
-    payload = base64.b64encode(json.dumps(session).encode())
-    return TimestampSigner(middleware.kwargs["secret_key"]).sign(payload).decode()
-
-
-@pytest.fixture(autouse=True)
-def authenticated_api_test_client(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
-    """Legacy API tests receive a real test-only signed session; security tests opt out."""
-    if request.node.get_closest_marker("no_auto_auth"):
-        return
-    original_init = TestClient.__init__
-
-    def init_with_test_identity(client: TestClient, app: Any, *args: Any, **kwargs: Any) -> None:
-        original_init(client, app, *args, **kwargs)
-        repository = getattr(app.state, "auth_repository", None)
-        if repository is None:
-            return
-        client.cookies.set("roottrace_session", signed_test_cookie(app))
-        client.headers.update({"X-CSRF-Token": "test-csrf-token"})
-
-    monkeypatch.setattr(TestClient, "__init__", init_with_test_identity)

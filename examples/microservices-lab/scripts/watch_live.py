@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 import urllib.request
@@ -41,6 +42,8 @@ def collect_window(logs: Sequence[Path], start: datetime, now: datetime) -> tupl
 
 def _post(url: str, body: bytes = b"", content_type: str = "application/json", key: str | None = None) -> dict[str, object]:
     headers = {"Content-Type": content_type, **({"Idempotency-Key": key} if key else {})}
+    if os.environ.get("ROOTTRACE_API_KEY"):  # needed once RootTrace has its login turned on
+        headers["X-API-Key"] = os.environ["ROOTTRACE_API_KEY"]
     request = urllib.request.Request(url, data=body, headers=headers, method="POST")
     with urllib.request.urlopen(request, timeout=30) as response:
         payload = json.load(response)

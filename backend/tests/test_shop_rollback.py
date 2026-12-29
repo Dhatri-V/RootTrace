@@ -119,7 +119,7 @@ def calls(folder: Path) -> list[str]:
 
 
 def approve(client: TestClient, path: str, **changes: str) -> Any:
-    return client.post(path, json={"version": "v2", **changes})
+    return client.post(path, json={"approver_name": "Asha", "version": "v2", **changes})
 
 
 def test_approval_rolls_back_once_and_proves_recovery(tmp_path: Path, shop: tuple[Path, Shop]) -> None:
@@ -132,7 +132,7 @@ def test_approval_rolls_back_once_and_proves_recovery(tmp_path: Path, shop: tupl
 
     assert approve(client, path).status_code == 202
     done = client.get(path).json()
-    assert (done["state"], done["approved_by"]) == ("recovered", "Test Admin")
+    assert (done["state"], done["approved_by"]) == ("recovered", "Asha")
     assert done["detail"]["orders_before"] == [503] * 3 and done["detail"]["orders_after"] == [201] * 3
     # The same logs analyzed again are the same incident, so there is no second attempt.
     again = f"/api/v1/incidents/{incident(client, [failure(11)])}/rollback"
@@ -173,22 +173,19 @@ def test_unsafe_outdated_or_unneeded_approvals_change_nothing(tmp_path: Path, sh
     assert set(calls(folder)) == {"history"}
 
 
-def test_an_approval_uses_the_authenticated_identity_and_rejects_client_identity(
-    tmp_path: Path, shop: tuple[Path, Shop]
-) -> None:
+def test_an_approval_needs_a_name_and_a_configured_shop(tmp_path: Path, shop: tuple[Path, Shop]) -> None:
     client = TestClient(create_app(tmp_path / "jobs.sqlite3", shop=shop[1]))
     path = f"/api/v1/incidents/{incident(client, [failure(11)])}/rollback"
-    assert approve(client, path, version="").status_code == 422
+    assert approve(client, path, approver_name="  ").status_code == 422
     assert client.post(path, json={"approver_name": "Asha", "version": "v2", "command": "reboot"}).status_code == 422
     off = TestClient(create_app(tmp_path / "jobs.sqlite3"))
-    assert off.get(path).json()["status"] == "not_started"
-    assert approve(off, path).status_code == 202
+    assert off.get(path).json()["state"] == "off" and approve(off, path).status_code == 409
 
 
 def test_a_rollback_that_stopped_midway_asks_for_an_engineer(
     tmp_path: Path, shop: tuple[Path, Shop], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert api.JobRepository(tmp_path / "jobs.sqlite3").claim_rollback("987654321:incident-one", "Asha")
+    assert api.JobRepository(tmp_path / "jobs.sqlite3").claim_rollback("incident-one", "Asha")
     client = TestClient(create_app(tmp_path / "jobs.sqlite3", shop=shop[1]))
     path = f"/api/v1/incidents/{incident(client, [failure(11)])}/rollback"
     assert client.get(path).json()["state"] == "running", "another process may still be working on it"
@@ -196,7 +193,7 @@ def test_a_rollback_that_stopped_midway_asks_for_an_engineer(
     status = client.get(path).json()
     assert approve(client, path).status_code == 409
     assert status["state"] == "unknown" and "Check the shop" in status["detail"]["message"]
-    api.JobRepository(tmp_path / "jobs.sqlite3").finish_rollback("987654321:incident-one", "recovered", {})
+    api.JobRepository(tmp_path / "jobs.sqlite3").finish_rollback("incident-one", "recovered", {})
     assert client.get(path).json()["state"] == "recovered", "a slow attempt still reports its real result"
 
 
@@ -224,7 +221,7 @@ def test_a_blocked_approval_can_be_retried_once_the_tool_answers(tmp_path: Path,
     assert client.get(path).json()["state"] == "blocked"
     (folder / "history.json").write_text(json.dumps(HISTORY))
     shown = client.get(path).json()
-    assert (shown["state"], shown["approved_by"], shown["detail"]["change"]["version"]) == ("blocked", "Test Admin", "v2")
+    assert (shown["state"], shown["approved_by"], shown["detail"]["change"]["version"]) == ("blocked", "Asha", "v2")
     approve(client, path)
     assert client.get(path).json()["state"] == "recovered"
 

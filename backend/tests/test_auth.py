@@ -1,268 +1,258 @@
-"""GitHub authentication, session lifecycle, and owner-isolation regressions."""
+"""Optional GitHub login: off by default, closed when on, shared incidents, and keys for log watchers."""
 
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
-from cloudrca_backend.api import AnalysisResult, ArtifactKind, JobRepository, create_app, execute_job
-from cloudrca_backend.auth import Role, members, sessions
-from fastapi import FastAPI, HTTPException
+from cloudrca_backend import auth
+from cloudrca_backend.api import AnalysisResult, ArtifactKind, JobRepository, create_app
+from cloudrca_backend.auth import SESSION_COOKIE, AuthRepository, LoginConfig, Role, load_login
+from cloudrca_backend.dashboard import BackendClient, DashboardSettings
+from cloudrca_backend.settings import SettingsError
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from itsdangerous import TimestampSigner
-from sqlalchemy import Table, select, update
-from starlette.middleware.sessions import SessionMiddleware
+from sqlalchemy import update
 
-pytestmark = pytest.mark.no_auto_auth
+ADMIN = 1001
+SETTINGS = {
+    "GITHUB_CLIENT_ID": "client", "GITHUB_CLIENT_SECRET": "github-secret-value",
+    "GITHUB_REDIRECT_URI": "http://127.0.0.1:8000/auth/github/callback",
+    "ROOTTRACE_SESSION_SECRET": "s" * 40, "ROOTTRACE_GITHUB_ADMIN_IDS": str(ADMIN),
+}
+KEYS = {"shop": "shop-test-key-0001"}
+RECORD = b'{"cloudrca_record":"app.error","schema_version":"1.0","source":"t","event_id":"r1","timestamp":"2026-12-28T10:00:00Z","service":"orders","level":"ERROR","reported_by":"application","instance_id":"i","error_class":"ValueError","message":"failed"}\n'
 
 
-def signed_client(client: TestClient, github_id: int, role: Role = Role.ENGINEER) -> TestClient:
-    app = cast(FastAPI, client.app)
-    repository = app.state.auth_repository
-    principal = repository.upsert_identity({"id": github_id, "login": f"user-{github_id}", "name": f"User {github_id}"})
-    with repository.engine.begin() as connection:
-        connection.execute(
-            update(members).where(members.c.github_id == principal.github_id).values(role=role.name.lower())
-        )
-    session_id, session_token = repository.issue_session(principal.github_id)
-    middleware = next(item for item in app.user_middleware if item.cls is SessionMiddleware)
-    payload = base64.b64encode(
-        json.dumps(
-            {
-                "github_id": principal.github_id,
-                "session_id": session_id,
-                "session_token": session_token,
-                "csrf_token": "csrf-test",
-            }
-        ).encode()
-    )
-    secret = cast(str, middleware.kwargs["secret_key"])
-    client.cookies.set("roottrace_session", TimestampSigner(secret).sign(payload).decode())
-    client.headers.update({"X-CSRF-Token": "csrf-test"})
+def config(**changes: str) -> LoginConfig:
+    loaded = load_login({**SETTINGS, **changes})
+    assert loaded is not None
+    return loaded
+
+
+@pytest.fixture
+def database(tmp_path: Path) -> Path:
+    return tmp_path / "jobs.sqlite3"
+
+
+@pytest.fixture
+def app(database: Path) -> FastAPI:
+    return create_app(database, lambda _payload: AnalysisResult(), ingest_keys=KEYS, login=config())
+
+
+def person(app: FastAPI, database: Path, github_id: int, role: Role) -> TestClient:
+    repository = AuthRepository(JobRepository(database).engine)
+    member = repository.upsert_identity({"id": github_id, "login": f"user-{github_id}", "name": "Dhatri"})
+    repository.change_role(member.github_id, role, member)
+    session_id, token = repository.issue_session(member.github_id)
+    session = {"github_id": member.github_id, "session_id": session_id, "session_token": token, "csrf_token": "csrf"}
+    client = TestClient(app, headers={"X-CSRF-Token": "csrf"})
+    client.cookies.set(SESSION_COOKIE, TimestampSigner("s" * 40).sign(base64.b64encode(json.dumps(session).encode())).decode())
     return client
 
 
-def test_oauth_state_identity_verification_and_session_fixation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("GITHUB_CLIENT_ID", "test-client")
-    monkeypatch.setenv("GITHUB_CLIENT_SECRET", "test-secret")
-    monkeypatch.setenv("GITHUB_REDIRECT_URI", "http://127.0.0.1:8000/auth/github/callback")
+def saved_incident(database: Path) -> str:
+    """An incident from before the login existed, or from AWS: nobody in particular owns it."""
+    repository = JobRepository(database)
+    job = repository.create({})
+    repository.save_artifact(job.job_id, ArtifactKind.REPORT, {"incident_id": "i1"})
+    return repository.save_artifact(job.job_id, ArtifactKind.INCIDENT, {"incident_id": "i1"}).artifact_id
 
-    def verified_profile(code: str, redirect: str) -> dict[str, Any]:
-        return {"id": 1001, "login": "alice", "name": "Alice"}
 
-    monkeypatch.setattr("cloudrca_backend.api.github_profile", verified_profile)
-    client = TestClient(create_app(tmp_path / "oauth.sqlite"), follow_redirects=False)
-    client.cookies.set("roottrace_session", "attacker-supplied-cookie")
-    start = client.get("/auth/github")
-    state = start.headers["location"].split("state=", 1)[1]
-    before = client.cookies.get("roottrace_session", domain="testserver.local", path="/")
-    callback = client.get(f"/auth/github/callback?code=one-time&state={state}")
-    after = client.cookies.get("roottrace_session", domain="testserver.local", path="/")
-    assert callback.status_code == 303 and before != after
+def test_login_is_off_until_it_is_set_up(database: Path) -> None:
+    assert load_login({"GITHUB_REDIRECT_URI": SETTINGS["GITHUB_REDIRECT_URI"]}) is None
+    client = TestClient(create_app(database))
+    assert client.get("/auth/me").json() == {"login_required": False}
+    assert client.get("/api/v1/incidents").status_code == 200
+
+
+@pytest.mark.parametrize("change", [
+    {"GITHUB_CLIENT_ID": ""}, {"GITHUB_CLIENT_SECRET": ""}, {"GITHUB_REDIRECT_URI": ""}, {"ROOTTRACE_GITHUB_ADMIN_IDS": " "},
+    {"ROOTTRACE_GITHUB_ADMIN_IDS": "Dhatri-V"}, {"ROOTTRACE_SESSION_SECRET": "short-secret"},
+    {"GITHUB_REDIRECT_URI": "http://roottrace.example/auth/github/callback"}, {"GITHUB_REDIRECT_URI": "https://roottrace.example/other"},
+])
+def test_an_unfinished_or_unsafe_setup_stops_the_server(change: dict[str, str]) -> None:
+    with pytest.raises(SettingsError) as problem:
+        load_login({**SETTINGS, **change})
+    assert "github-secret-value" not in str(problem.value) and "short-secret" not in str(problem.value)
+
+
+def test_secrets_are_not_shown_when_the_settings_are_printed() -> None:
+    assert "github-secret-value" not in repr(config()) and "s" * 40 not in repr(config())
+
+
+def test_every_api_route_is_closed_without_a_login(app: FastAPI) -> None:
+    client = TestClient(app)
+    assert client.get("/healthz").status_code == 200 and client.get("/ui/").status_code == 200
+    checked = 0
+    for path, methods in app.openapi()["paths"].items():
+        if path in auth.OPEN_PATHS:
+            continue
+        for method in methods:
+            answer = client.request(method, path.replace("{", "").replace("}", ""))
+            assert answer.status_code == 401, (method, path, answer.status_code)
+            checked += 1
+    assert checked > 15
+
+
+def test_the_whole_team_sees_old_and_aws_incidents(app: FastAPI, database: Path) -> None:
+    incident = saved_incident(database)
+    for number, role in ((ADMIN, Role.ADMIN), (2, Role.ENGINEER), (3, Role.VIEWER)):
+        client = person(app, database, number, role)
+        assert client.get("/api/v1/incidents").json()["total"] == 1
+        assert client.get(f"/api/v1/incidents/{incident}").status_code == 200
+
+
+def test_new_accounts_wait_for_an_admin_and_viewers_only_read(app: FastAPI, database: Path) -> None:
+    saved_incident(database)
+    assert AuthRepository(JobRepository(database).engine).upsert_identity({"id": 9, "login": "stranger"}).role is Role.PENDING
+    waiting = person(app, database, 9, Role.PENDING)
+    assert waiting.get("/auth/me").json()["user"]["role"] == "pending"
+    assert waiting.get("/api/v1/incidents").status_code == 403
+    viewer = person(app, database, 3, Role.VIEWER)
+    assert viewer.post("/api/v1/analysis-jobs", json={}).status_code == 403
+    assert viewer.post("/api/v1/incidents/x/rollback", json={"approver_name": "A", "version": "v1"}).status_code == 403
+    assert viewer.get("/api/v1/team/members").status_code == 403
+
+
+def test_decisions_record_the_verified_account_not_the_typed_name(app: FastAPI, database: Path) -> None:
+    incident = saved_incident(database)
+    engineer = person(app, database, 2, Role.ENGINEER)
+    body = {"target": "root", "decision": "approved", "reviewer_name": "Somebody Else"}
+    assert engineer.post(f"/api/v1/incidents/{incident}/reviews", json=body).json()["reviewer_name"] == "user-2"
+    cleared = engineer.delete(f"/api/v1/incidents/{incident}/reviews?target=root&reviewer_name=Somebody")
+    assert cleared.json()["reviewer_name"] == "user-2"
+
+
+def test_changes_need_the_csrf_token(app: FastAPI, database: Path) -> None:
+    engineer = person(app, database, 2, Role.ENGINEER)
+    engineer.headers["X-CSRF-Token"] = "wrong"
+    assert engineer.post("/api/v1/analysis-jobs", json={"payload": {}}).status_code == 403
+    assert engineer.post("/auth/logout").status_code == 403
+    assert engineer.get("/api/v1/incidents").status_code == 200
+
+
+def test_a_watcher_key_starts_an_analysis_and_nothing_else(app: FastAPI) -> None:
+    client = TestClient(app)
+    for key, expected in (("wrong-key-wrong-key", 401), (KEYS["shop"], 201)):
+        answer = client.post("/api/v1/datasets", files={"file": ("live.jsonl", RECORD)}, headers={"X-API-Key": key})
+        assert answer.status_code == expected
+    started = client.post(f"/api/v1/datasets/{answer.json()['dataset_id']}/analysis", headers={"X-API-Key": KEYS["shop"]})
+    assert started.status_code == 202
+    for method, path in (("GET", "/api/v1/incidents"), ("POST", "/api/v1/incidents/x/rollback"), ("POST", "/api/v1/analysis-jobs")):
+        assert client.request(method, path, headers={"X-API-Key": KEYS["shop"]}).status_code == 401
+
+
+def test_the_watch_scripts_send_their_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "examples" / "microservices-lab"))
+    for name in [item for item in sys.modules if item == "scripts" or item.startswith("scripts.")]:
+        monkeypatch.delitem(sys.modules, name)
+    from scripts import watch_live  # type: ignore[attr-defined]
+
+    sent: list[Any] = []
+
+    def capture(request: Any, timeout: float) -> None:
+        sent.append(request.get_header("X-api-key"))
+        raise OSError("stop")
+
+    monkeypatch.setattr(watch_live.urllib.request, "urlopen", capture)
+    for key in ("", KEYS["shop"]):
+        monkeypatch.setenv("ROOTTRACE_API_KEY", key)
+        with pytest.raises(OSError):
+            watch_live.start_analysis("http://127.0.0.1:9", [])
+    assert sent == [None, KEYS["shop"]]
+
+
+def test_github_sign_in_checks_state_and_starts_a_new_session(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(auth, "github_profile", lambda _config, _code: {"id": ADMIN, "login": "alice", "name": "Alice"})
+    client = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False)
+    assert client.get("/auth/github/callback?code=x&state=forged").status_code == 401
+    state = client.get("/auth/github").headers["location"].split("state=", 1)[1]
+    assert client.get("/auth/github/callback?code=x&state=forged").status_code == 401
+    state = client.get("/auth/github").headers["location"].split("state=", 1)[1]
+    done = client.get(f"/auth/github/callback?code=x&state={state}")
+    assert done.status_code == 303 and "httponly" in done.headers["set-cookie"].lower() and "samesite=lax" in done.headers["set-cookie"].lower()
     identity = client.get("/auth/me").json()
-    assert identity["user"]["github_id"] == "1001" and identity["user"]["login"] == "alice"
-    assert "test-secret" not in callback.text + json.dumps(identity)
-    cookie = client.cookies.get("roottrace_session", domain="testserver.local", path="/")
-    assert cookie is not None
-    middleware = next(item for item in cast(FastAPI, client.app).user_middleware if item.cls is SessionMiddleware)
-    cookie_payload = TimestampSigner(cast(str, middleware.kwargs["secret_key"])).unsign(cookie)
-    session_value = json.loads(base64.b64decode(cookie_payload))
-    with cast(FastAPI, client.app).state.auth_repository.engine.connect() as connection:
-        stored_hash = connection.execute(
-            select(sessions.c.token_hash).where(sessions.c.session_id == session_value["session_id"])
-        ).scalar_one()
-    assert stored_hash == hashlib.sha256(session_value["session_token"].encode()).hexdigest()
+    assert identity["user"]["login"] == "alice" and identity["user"]["role"] == "admin"
+    assert client.get(f"/auth/github/callback?code=x&state={state}").status_code == 401  # a state works once
 
 
-def test_invalid_state_and_unverified_profile_do_not_create_session(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("GITHUB_CLIENT_ID", "test-client")
-    monkeypatch.setenv("GITHUB_CLIENT_SECRET", "test-secret")
-    client = TestClient(create_app(tmp_path / "oauth-fail.sqlite"), follow_redirects=False)
-    assert client.get("/auth/github/callback?code=x&state=wrong").status_code == 401
-
-    def invalid_profile(code: str, redirect: str) -> dict[str, Any]:
-        return {"id": "forged", "login": "alice"}
-
-    monkeypatch.setattr("cloudrca_backend.api.github_profile", invalid_profile)
+def test_an_invalid_github_profile_creates_no_session(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(auth, "github_profile", lambda _config, _code: {"id": "forged", "login": "alice"})
+    client = TestClient(app, follow_redirects=False)
     state = client.get("/auth/github").headers["location"].split("state=", 1)[1]
     assert client.get(f"/auth/github/callback?code=x&state={state}").status_code == 502
     assert client.get("/auth/me").status_code == 401
 
-    def failed_code(code: str, redirect: str) -> dict[str, Any]:
-        raise HTTPException(status_code=502, detail="GitHub authentication failed")
 
-    monkeypatch.setattr("cloudrca_backend.api.github_profile", failed_code)
-    state = client.get("/auth/github").headers["location"].split("state=", 1)[1]
-    assert client.get(f"/auth/github/callback?code=invalid&state={state}").status_code == 502
-
-
-def test_missing_revoked_expired_and_invalid_sessions_fail_closed(tmp_path: Path) -> None:
-    app = create_app(tmp_path / "sessions.sqlite")
-    anonymous = TestClient(app)
-    assert anonymous.get("/healthz").status_code == 200
-    assert anonymous.get("/readyz").status_code == 200
-    assert anonymous.get("/api/v1/incidents").status_code == 401
-    user = signed_client(TestClient(app), 1101)
-    repository = app.state.auth_repository
-    session_id = user.cookies.get("roottrace_session")
-    assert user.get("/auth/me").status_code == 200
-    signed_out = user.post("/auth/logout")
-    assert signed_out.status_code == 204 and user.get("/auth/me").status_code == 401
-    assert session_id is not None
-    expired = signed_client(TestClient(app), 1102)
-    with repository.engine.begin() as connection:
-        connection.execute(
-            update(repository_sessions()).values(expires_at=(datetime.now(UTC) - timedelta(seconds=1)).isoformat())
-        )
-    assert expired.get("/auth/me").status_code == 401
-    tampered = signed_client(TestClient(app), 1103)
-    tampered.cookies.set("roottrace_session", "not-a-signed-session")
-    assert tampered.get("/api/v1/incidents").status_code == 401
+def test_the_cookie_is_secure_on_https(database: Path) -> None:
+    app = create_app(database, login=config(GITHUB_REDIRECT_URI="https://roottrace.example/auth/github/callback"))
+    answer = TestClient(app, base_url="https://roottrace.example", follow_redirects=False).get("/auth/github")
+    assert "secure" in answer.headers["set-cookie"].lower()
 
 
-def repository_sessions() -> Table:
-    from cloudrca_backend.auth import sessions
-
-    return sessions
-
-
-def test_cross_user_incident_report_artifact_upload_and_review_access(tmp_path: Path) -> None:
-    app = create_app(tmp_path / "ownership.sqlite")
-    alice = signed_client(TestClient(app), 1201)
-    bob = signed_client(TestClient(app), 1202)
-    created = alice.post("/api/v1/analysis-jobs", json={"payload": {"owner_id": "1202", "user_id": "1202"}})
-    assert created.status_code == 202
-    job_id = created.json()["job_id"]
-    incident = alice.post(
-        f"/api/v1/analysis-jobs/{job_id}/artifacts?kind=incident", json={"incident_id": "incident-1"}
-    ).json()
-    report = alice.post(
-        f"/api/v1/analysis-jobs/{job_id}/artifacts?kind=report", json={"incident_id": "incident-1", "remediations": []}
-    ).json()
-    upload = alice.post(f"/api/v1/analysis-jobs/{job_id}/uploads?filename=private.txt", content=b"private").json()
-    assert bob.get(f"/api/v1/incidents/{incident['artifact_id']}").status_code == 404
-    assert bob.get(f"/api/v1/reports/{report['artifact_id']}").status_code == 404
-    assert bob.get(f"/api/v1/analysis-jobs/{job_id}/artifacts").status_code == 404
-    assert bob.get(f"/api/v1/analysis-jobs/{job_id}/uploads/{upload['upload_id']}").status_code == 404
-    assert (
-        bob.post(
-            f"/api/v1/incidents/{incident['artifact_id']}/reviews",
-            json={"target": "root", "decision": "approved", "reviewer_name": "Alice"},
-        ).status_code
-        == 422
-    )
-    assert (
-        bob.post(
-            f"/api/v1/incidents/{incident['artifact_id']}/reviews", json={"target": "root", "decision": "approved"}
-        ).status_code
-        == 404
-    )
-    reviewed = alice.post(
-        f"/api/v1/incidents/{incident['artifact_id']}/reviews", json={"target": "root", "decision": "approved"}
-    )
-    assert reviewed.status_code == 201
-    assert reviewed.json()["reviewer_id"] == "1201" and reviewed.json()["reviewer_name"] == "User 1201"
-    assert bob.get(f"/api/v1/incidents/{incident['artifact_id']}/reviews").status_code == 404
-    assert bob.get(f"/api/v1/incidents/{incident['artifact_id']}/rollback").status_code == 404
-    assert bob.post(f"/api/v1/incidents/{incident['artifact_id']}/rollback").status_code == 404
+def test_signed_out_expired_and_tampered_sessions_stop_working(app: FastAPI, database: Path) -> None:
+    client = person(app, database, 2, Role.ENGINEER)
+    cookie = client.cookies[SESSION_COOKIE]
+    assert client.post("/auth/logout").status_code == 204
+    client.cookies.set(SESSION_COOKIE, cookie)  # a copied cookie must not outlive the sign-out
+    assert client.get("/api/v1/incidents").status_code == 401
+    expired = person(app, database, 3, Role.VIEWER)
+    with JobRepository(database).engine.begin() as connection:
+        connection.execute(update(auth.sessions).values(expires_at=(datetime.now(UTC) - timedelta(seconds=1)).isoformat()))
+    assert expired.get("/api/v1/incidents").status_code == 401
+    forged = TestClient(app)
+    forged.cookies.set(SESSION_COOKIE, "not-signed")
+    assert forged.get("/api/v1/incidents").status_code == 401
 
 
-def test_ownerless_legacy_jobs_remain_unassigned_and_inaccessible(tmp_path: Path) -> None:
-    database = tmp_path / "legacy.sqlite"
-    repository = JobRepository(database)
-    job = repository.create({"legacy": True})
-    app = create_app(database)
-    user = signed_client(TestClient(app), 1301)
-    assert user.get(f"/api/v1/analysis-jobs/{job.job_id}").status_code == 404
-    assert not app.state.auth_repository.session_valid("missing", "missing", "1301")
+def test_admins_manage_roles_and_the_team_keeps_an_admin(app: FastAPI, database: Path) -> None:
+    admin = person(app, database, ADMIN, Role.ADMIN)
+    engineer = person(app, database, 2, Role.PENDING)
+    del admin.headers["X-CSRF-Token"]
+    assert {item["login"] for item in admin.get("/api/v1/team/members").json()} == {f"user-{ADMIN}", "user-2"}  # reading needs no token
+    admin.headers["X-CSRF-Token"] = "csrf"
+    assert admin.put("/api/v1/team/members/2/role", json={"role": "engineer"}).json()["role"] == "engineer"
+    assert engineer.get("/api/v1/incidents").status_code == 200
+    assert admin.put(f"/api/v1/team/members/{ADMIN}/role", json={"role": "viewer"}).status_code == 409
+    assert admin.put("/api/v1/team/members/2/role", json={"role": "owner"}).status_code == 422
+    assert admin.put("/api/v1/team/members/404/role", json={"role": "viewer"}).status_code == 404
+    assert engineer.put("/api/v1/team/members/2/role", json={"role": "admin"}).status_code == 403
 
 
-def test_viewer_cannot_write_reviews_or_manage_roles(tmp_path: Path) -> None:
-    client = signed_client(TestClient(create_app(tmp_path / "roles.sqlite")), 1401, Role.VIEWER)
-    assert client.post("/api/v1/analysis-jobs", json={}).status_code == 403
-    assert client.get("/api/v1/team/members").status_code == 403
-    assert client.put("/api/v1/team/members/1401/role", json={"role": "admin"}).status_code == 403
+def test_an_account_listed_later_becomes_admin_at_the_next_sign_in(database: Path) -> None:
+    engine = JobRepository(database).engine
+    assert AuthRepository(engine).upsert_identity({"id": 5, "login": "late"}).role is Role.PENDING
+    assert AuthRepository(engine, frozenset({"5"})).upsert_identity({"id": 5, "login": "late"}).role is Role.ADMIN
 
 
-def test_rollback_status_requires_session_and_engineer_role(tmp_path: Path) -> None:
-    app = create_app(tmp_path / "rollback-auth.sqlite")
-    anonymous = TestClient(app)
-    assert anonymous.get("/api/v1/incidents/private/rollback").status_code == 401
-    viewer = signed_client(TestClient(app), 1451, Role.VIEWER)
-    assert viewer.post("/api/v1/incidents/private/rollback").status_code == 403
+def test_the_dashboard_passes_the_sign_in_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    requests: list[Any] = []
 
+    class Answer:
+        def __enter__(self) -> Answer:
+            return self
 
-def test_completed_owned_analysis_automatically_runs_rollback_safety_check(tmp_path: Path) -> None:
-    database = tmp_path / "auto-rollback.sqlite"
-    app = create_app(database)
-    client = signed_client(TestClient(app), 1461, Role.ENGINEER)
-    owner_id = "1461"
-    repository = JobRepository(database)
-    job = repository.create({}, owner_id)
-    incident_payload = {"incident_id": "auto-incident", "timestamp": datetime.now(UTC).isoformat(), "event_ids": ["event-1"]}
-    event_payload = {"event_id": "event-1", "event": "http_request_completed", "service": "gateway", "status_code": 503}
-    executed: list[tuple[str, str]] = []
-    class StubRollbackController:
-        def execute(self, incident_id: str, user_id: str, payload: dict[str, Any], events: list[dict[str, Any]]) -> dict[str, str]:
-            del payload, events
-            executed.append((incident_id, user_id))
-            return {"incident_id": incident_id, "status": "unsafe"}
-        def get(self, incident_id: str) -> dict[str, str] | None:
-            return {"incident_id": incident_id, "status": "unsafe"} if any(row[0] == incident_id for row in executed) else None
-    app.state.rollback_controller = StubRollbackController()
-    execute_job(
-        repository,
-        lambda _payload: AnalysisResult(artifacts=((ArtifactKind.INCIDENT, incident_payload), (ArtifactKind.EVENT, event_payload))),
-        job.job_id,
-        app.state.automatic_rollback_check,
-    )
-    incident = client.get("/api/v1/incidents").json()["items"][0]
-    state = client.get(f"/api/v1/incidents/{incident['artifact_id']}/rollback").json()
-    assert state["status"] == "unsafe" and executed == [(incident["artifact_id"], owner_id)]
+        def __exit__(self, *_args: object) -> None:
+            return None
 
+        def read(self) -> bytes:
+            return b'{"login_required": true, "user": {"role": "pending"}, "csrf_token": "token-1"}'
 
-def test_admin_role_changes_are_audited_and_keep_one_admin(tmp_path: Path) -> None:
-    app = create_app(tmp_path / "admin.sqlite")
-    admin = signed_client(TestClient(app), 1501, Role.ADMIN)
-    target = app.state.auth_repository.upsert_identity({"id": 1502, "login": "engineer", "name": "Engineer"})
-    changed = admin.put(f"/api/v1/team/members/{target.github_id}/role", json={"role": "engineer"})
-    assert changed.status_code == 200 and changed.json()["role"] == "engineer"
-    assert admin.put("/api/v1/team/members/1501/role", json={"role": "viewer"}).status_code == 409
+    def fake_urlopen(request: Any, timeout: float) -> Answer:
+        requests.append(request)
+        return Answer()
 
-
-def test_production_auth_fails_closed_without_credentials(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("CLOUDRCA_PROFILE", "production")
-    monkeypatch.delenv("GITHUB_CLIENT_ID", raising=False)
-    monkeypatch.delenv("GITHUB_CLIENT_SECRET", raising=False)
-    monkeypatch.delenv("GITHUB_REDIRECT_URI", raising=False)
-    monkeypatch.delenv("ROOTTRACE_SESSION_SECRET", raising=False)
-    monkeypatch.delenv("ROOTTRACE_ALLOWED_ORIGINS", raising=False)
-    with pytest.raises(RuntimeError, match="production authentication configuration is missing"):
-        create_app(tmp_path / "production.sqlite")
-
-
-def test_production_cookie_is_secure_httponly_and_samesite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("CLOUDRCA_PROFILE", "production")
-    monkeypatch.setenv("GITHUB_CLIENT_ID", "client")
-    monkeypatch.setenv("GITHUB_CLIENT_SECRET", "secret")
-    monkeypatch.setenv("GITHUB_REDIRECT_URI", "https://roottrace.example/auth/github/callback")
-    monkeypatch.setenv("ROOTTRACE_SESSION_SECRET", "s" * 48)
-    monkeypatch.setenv("ROOTTRACE_COOKIE_SECURE", "true")
-    monkeypatch.setenv("ROOTTRACE_ALLOWED_ORIGINS", "https://roottrace.example")
-    client = TestClient(
-        create_app(tmp_path / "secure-cookie.sqlite"),
-        base_url="https://roottrace.example",
-        follow_redirects=False,
-    )
-    response = client.get("/auth/github")
-    cookie = response.headers["set-cookie"].lower()
-    assert "httponly" in cookie and "secure" in cookie and "samesite=lax" in cookie
+    monkeypatch.setattr("cloudrca_backend.dashboard.urlopen", fake_urlopen)
+    client = BackendClient(DashboardSettings(), "cookie-value")
+    assert client.access_problem() == "An admin has to let you in first."
+    assert requests[0].get_header("Cookie") == f"{SESSION_COOKIE}=cookie-value"
+    with pytest.raises(RuntimeError):  # this stub is not a job
+        client.start_analysis("d1")
+    assert requests[-1].get_method() == "POST" and requests[-1].get_header("X-csrf-token") == "token-1"

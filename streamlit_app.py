@@ -8,10 +8,10 @@ import re
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Literal, cast
 
 import streamlit as st
 from cloudrca_backend.api import Artifact, Dataset, Job, Page
+from cloudrca_backend.auth import SESSION_COOKIE
 from cloudrca_backend.dashboard import (
     BackendClient,
     BackendClientError,
@@ -218,19 +218,17 @@ def render() -> None:
     st.set_page_config(page_title="CloudRCA", page_icon="🔎", layout="wide")
     st.markdown(STYLE, unsafe_allow_html=True)
     settings = DashboardSettings.from_environment()
-    request_client = client(settings)
-    if not request_client.authenticated or request_client.user is None:
+    problem = client(settings).access_problem()
+    if problem:
         st.title("Sign in to RootTrace")
-        st.info("Sign in with your GitHub account to access your own analysis data.")
+        st.info(problem)
         st.link_button("Sign in with GitHub", f"{settings.backend_url}/auth/github")
-        st.stop()
+        st.caption("Then come back to this page and reload it.")
         return
-    st.sidebar.caption(f"Signed in as {request_client.user.get('name') or request_client.user.get('login')} · {request_client.user.get('role')}")
 
     with st.sidebar:
         st.markdown(BRAND, unsafe_allow_html=True)
-        pages = ("Overview", "Analyze", "Incidents", "Evidence") if request_client.can_analyze else ("Overview", "Incidents", "Evidence")
-        page = st.radio("Navigate", pages, label_visibility="collapsed", key="nav")
+        page = st.radio("Navigate", ("Overview", "Analyze", "Incidents", "Evidence"), label_visibility="collapsed", key="nav")
         where = "AWS backend (Sydney)" if "amazonaws.com" in settings.backend_url else "Local backend"
         st.markdown(f'<div class="side-status"><i></i>{where}</div>', unsafe_allow_html=True)
         if st.button("Check backend connection", use_container_width=True):
@@ -257,13 +255,8 @@ def render() -> None:
 
 
 def client(settings: DashboardSettings) -> BackendClient:
-    session_cookie = st.session_state.get("_roottrace_session_cookie")
-    if not isinstance(session_cookie, str) or not session_cookie:
-        try:
-            session_cookie = st.context.cookies.get("roottrace_session")
-        except (AttributeError, RuntimeError):
-            session_cookie = None
-    return BackendClient(settings, session_cookie if isinstance(session_cookie, str) else None)
+    # Browsers share cookies between ports, so the console's sign-in also works here.
+    return BackendClient(settings, st.context.cookies.get(SESSION_COOKIE))
 
 
 OUTCOME_PILL = {"rca_reported": "ok", "no_anomaly_detected": "ok", "insufficient_evidence": "warn"}
@@ -458,7 +451,7 @@ def render_analysis(settings: DashboardSettings) -> None:
 def render_job(settings: DashboardSettings, job: Job) -> None:
     status = job.status.value
     st.subheader("Analysis progress")
-    state: Literal["running", "complete", "error"] = "running" if status in {"queued", "running"} else "error" if status == "failed" else "complete"
+    state = "running" if status in {"queued", "running"} else "error" if status == "failed" else "complete"
     st.status(f"Status: {display_label(status)}", state=state)
     st.caption(f"Job: {job.job_id}")
     refresh, cancel, retry = st.columns(3)
@@ -637,10 +630,8 @@ def render_detail(settings: DashboardSettings) -> None:
         return
     payload = incident.payload
     outcome = str(payload.get("analysis_outcome", "unknown"))
-    window_value = payload.get("time_window")
-    window: dict[str, object] = window_value if isinstance(window_value, dict) else {}
-    affected_components = payload.get("affected_components")
-    components = [str(item.get("component_id")) for item in affected_components if isinstance(item, dict)] if isinstance(affected_components, list) else []
+    window = payload.get("time_window") if isinstance(payload.get("time_window"), dict) else {}
+    components = [str(item.get("component_id")) for item in payload.get("affected_components", []) if isinstance(item, dict)] if isinstance(payload.get("affected_components"), list) else []
     title = f"Incident on {', '.join(dict.fromkeys(components[:3]))}" if components and scoped.report else incident_summary(payload)
     layers = "".join(
         f'<span class="layer-chip {layer_state(payload, identifier)}"><i></i>{name}<em>{html.escape(display_label(layer_state(payload, identifier)))}</em></span>'
@@ -686,12 +677,6 @@ def card_list(title: str, items: list[str]) -> str:
     return f'<div class="rca-panel"><small>{title}</small><ul>{rows}</ul></div>'
 
 
-def _dict_items(value: object) -> list[dict[str, object]]:
-    if not isinstance(value, list):
-        return []
-    return [cast(dict[str, object], item) for item in value if isinstance(item, dict)]
-
-
 def render_report(settings: DashboardSettings, incident: dict[str, object], persisted: Artifact | None = None) -> bool:
     report_id = persisted.artifact_id if persisted else incident.get("report_id")
     if not isinstance(report_id, str):
@@ -706,12 +691,11 @@ def render_report(settings: DashboardSettings, incident: dict[str, object], pers
     render_root_cause(report)
     confidence = report.get("confidence")
     if isinstance(confidence, dict):
-        confidence_map = cast(dict[str, object], confidence)
-        st.caption(f"Model confidence: {confidence_map.get('level', 'unknown')} ({confidence_map.get('score', 'n/a')})")
+        st.caption(f"Model confidence: {confidence.get('level', 'unknown')} ({confidence.get('score', 'n/a')})")
     elif confidence is not None:
         st.caption(f"Model confidence: {confidence}")
-    chain = _dict_items(report.get("causal_chain"))
-    alternatives = _dict_items(report.get("alternative_hypotheses"))
+    chain = [item for item in report.get("causal_chain", []) if isinstance(item, dict)] if isinstance(report.get("causal_chain"), list) else []
+    alternatives = [item for item in report.get("alternative_hypotheses", []) if isinstance(item, dict)] if isinstance(report.get("alternative_hypotheses"), list) else []
     panels = []
     if chain:
         steps = "".join(f'<li><span>{index}</span>{html.escape(tidy(str(item.get("summary", ""))))}</li>' for index, item in enumerate(chain, 1))
@@ -759,7 +743,7 @@ def render_root_cause(report: dict[str, object]) -> None:
     confidence = report.get("confidence")
     level = confidence.get("level") if isinstance(confidence, dict) else confidence
     note = f" (hypothesis) · confidence {html.escape(str(level))}" if level is not None else " (hypothesis)"
-    fixes = _dict_items(report.get("remediations"))
+    fixes = [item for item in report.get("remediations", []) if isinstance(item, dict)] if isinstance(report.get("remediations"), list) else []
     rows = "".join(
         f'<li><span class="fix-kind">{html.escape(str(item.get("kind", "")))}</span> {html.escape(tidy(str(item.get("action", ""))))}'
         f'<br><span class="fix-why">{html.escape(tidy(str(item.get("rationale", ""))))}</span></li>'
@@ -773,7 +757,7 @@ def render_root_cause(report: dict[str, object]) -> None:
 
 
 def render_timeline(payload: dict[str, object]) -> None:
-    timeline = _dict_items(payload.get("timeline"))
+    timeline = [item for item in payload.get("timeline", []) if isinstance(item, dict)] if isinstance(payload.get("timeline"), list) else []
     st.subheader("Timeline")
     if not timeline:
         st.info("No canonical timeline is persisted for this incident.")

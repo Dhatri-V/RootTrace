@@ -57,7 +57,6 @@ cloudrca_backend = ["web/*"]
 addopts = "-q"
 pythonpath = ["."]
 testpaths = ["tests", "backend/tests"]
-markers = ["no_auto_auth: run authentication behavior without the legacy authenticated API test session"]
 
 [tool.ruff]
 target-version = "py312"

@@ -18,11 +18,7 @@ from uuid import uuid4
 import structlog
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from cloudrca_compatibility.jcode_smoke import (
-    ProviderSpec,
-    SmokeError,
-    configure_provider,
-)
+from cloudrca_compatibility.jcode_smoke import ProviderSpec, SmokeError, configure_provider
 
 from .anomaly_signals import anomaly_signals
 from .contracts import Finding, Layer

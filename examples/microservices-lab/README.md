@@ -110,8 +110,6 @@ Each deployment and rollback prints one JSON change record and adds it to `.depl
 
 The command exits with 0 when the services start and 1 otherwise. A rollback never returns to a version that failed to start or was already rolled back.
 
-When RootTrace checks a rollback, it sets `ROOTTRACE_EXPECT_ROLLBACK_VERSION` for the command. `deploy.py` validates that target while holding its deployment lock and exits without switching code if another deployment changed the target after RootTrace's safety check.
-
 ## Run it on AWS
 
 One small server (`t4g.micro`) runs the three services. Their logs go to the CloudWatch log group `/roottrace-shop`, and the alarm `roottrace-shop-orders-failing` fires when three orders fail within a minute. Only your own address can open the shop, and there is no SSH.
