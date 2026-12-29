@@ -120,9 +120,13 @@ function Commit({ match }) {
         <Tile
           label="Changed lines shown"
           value={
-            <>
-              <span className="plus">+{added}</span> <span className="minus">−{lines.length - added}</span>
-            </>
+            lines.length ? (
+              <>
+                <span className="plus">+{added}</span> <span className="minus">−{lines.length - added}</span>
+              </>
+            ) : (
+              "Not available"
+            )
           }
           detail={plural((deployment.files_changed || []).length, "file")}
         />
@@ -279,7 +283,7 @@ export default function Incident({ id, overview }) {
                 mark={mark}
                 items={flow.bins.map((b) => ({
                   key: b.at,
-                  label: clock(b.at),
+                  label: clock(b.at, flow.step < 30_000),
                   title: clock(b.at, true),
                   parts: [
                     { name: isRequests ? "Server error" : "Errors", value: b.bad, color: "var(--bad)" },

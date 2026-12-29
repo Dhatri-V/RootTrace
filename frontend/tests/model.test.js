@@ -66,6 +66,14 @@ describe("incident numbers", () => {
     expect(duration(null)).toBe("—");
   });
 
+  it("dates an incident by its first error, not by its first log record", () => {
+    const deployment_evidence = {
+      matches: [{ deployment: { commit: "abc1234" }, errors: [{ timestamp: "2026-12-29T04:09:00Z" }] }],
+    };
+    const [row] = incidentRows([artifact("a", { deployment_evidence })], null);
+    expect(row.at).toBe(ms("2026-12-29T04:09:00Z"));
+  });
+
   it("does not call a healthy analysis unexplained, and counts old rollbacks from the history", () => {
     const [row] = incidentRows([artifact("a", { analysis_outcome: "no_anomaly_detected" })], null);
     expect(row).toMatchObject({ healthy: true, explained: false });

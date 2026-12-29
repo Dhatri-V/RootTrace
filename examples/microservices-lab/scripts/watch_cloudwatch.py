@@ -106,6 +106,14 @@ def read_metrics(aws: Aws, instance_id: str, start: datetime, end: datetime) -> 
     return records
 
 
+def fetch_code() -> None:
+    """RootTrace shows a commit's changed lines only if this computer has the commit. Without it the analysis still runs."""
+    try:
+        subprocess.run(["git", "fetch", "--quiet", "origin"], cwd=Path(__file__).parent, check=True, timeout=15)
+    except (OSError, subprocess.SubprocessError) as problem:
+        print(f"Changed lines may be missing: {problem}", file=sys.stderr, flush=True)
+
+
 def watch(
     aws: Aws,
     api: str,
@@ -115,6 +123,7 @@ def watch(
     settle: float = 15,
     sleep: Callable[[float], None] = time.sleep,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    prepare: Callable[[], None] = lambda: None,
 ) -> None:
     handled: datetime | None = None
     last_problem = ""
@@ -128,10 +137,11 @@ def watch(
                 end = now()
                 records = read_logs(aws, instance_id, since - CONTEXT, end)
                 records += read_metrics(aws, instance_id, since - METRIC_CONTEXT, end)
+                prepare()
                 # The alarm's start time is the key: a retry or a restarted watcher gets the same job back.
                 job_id = start_analysis(api, records, key=f"{ALARM}-{since.isoformat()}")
                 handled = since
-                print(f"Sent {len(records)} records. Analysis: {job_id}\nFollow it at {api}/ui/#/incidents", flush=True)
+                print(f"Sent {len(records)} records. Analysis: {job_id}\nFollow it at {api}/app/#/incidents", flush=True)
             last_problem = ""
         except (AwsError, CollectionInputError, OSError, subprocess.TimeoutExpired, ValueError, KeyError) as problem:
             if str(problem) != last_problem:
@@ -149,7 +159,7 @@ def main() -> int:
     if not args.api.startswith(("http://", "https://")):
         parser.error("--api must be an http(s) address")
     try:
-        watch(aws_cli(args.region), args.api.rstrip("/"), args.instance_id)
+        watch(aws_cli(args.region), args.api.rstrip("/"), args.instance_id, prepare=fetch_code)
     except KeyboardInterrupt:
         print("Stopped watching.")
     return 0
