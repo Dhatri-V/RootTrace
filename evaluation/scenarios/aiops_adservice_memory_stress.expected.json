@@ -1,0 +1,12 @@
+{
+  "scenario_id": "aiops_adservice_memory_stress",
+  "description": "A derived, sanitized AIOps2025 memory-stress case with high application latency and errors.",
+  "synthetic": true,
+  "source": "tests/fixtures/aiops2025/incidents.json fixture-case-1; scenario log records are synthetic and sanitized",
+  "dataset": "aiops_adservice_memory_stress.jsonl",
+  "expected": {
+    "layer": "application",
+    "component_id": "adservice",
+    "cause": "Memory stress in adservice causes allocation failures and request timeouts."
+  }
+}

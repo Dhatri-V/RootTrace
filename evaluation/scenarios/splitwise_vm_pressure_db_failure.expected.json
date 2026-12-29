@@ -1,0 +1,12 @@
+{
+  "scenario_id": "splitwise_vm_pressure_db_failure",
+  "description": "The synthetic fixture shows VM CPU-credit and memory pressure before SQLite lock errors.",
+  "synthetic": true,
+  "source": "tests/fixtures/synthetic/splitwise_vm_pressure_db_failure.jsonl",
+  "dataset": "splitwise_vm_pressure_db_failure.jsonl",
+  "expected": {
+    "layer": "vm_guest_os",
+    "component_id": "i-synthetic-vm-pressure",
+    "cause": "VM CPU-credit exhaustion and low available memory slow SQLite operations; database lock errors are downstream symptoms."
+  }
+}

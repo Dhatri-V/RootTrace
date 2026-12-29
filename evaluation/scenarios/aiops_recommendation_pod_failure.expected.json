@@ -1,0 +1,12 @@
+{
+  "scenario_id": "aiops_recommendation_pod_failure",
+  "description": "A derived, sanitized AIOps2025 pod-failure case with recommendation-service unavailability.",
+  "synthetic": true,
+  "source": "tests/fixtures/aiops2025/incidents.json fixture-case-2; scenario log records are synthetic and sanitized",
+  "dataset": "aiops_recommendation_pod_failure.jsonl",
+  "expected": {
+    "layer": "application",
+    "component_id": "recommendationservice",
+    "cause": "The recommendationservice pod failed and its unavailable endpoint caused request failures."
+  }
+}

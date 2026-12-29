@@ -2,6 +2,7 @@
   "scenario_id": "database_corruption",
   "description": "SQLite reports a malformed database image while host resources and request load are normal.",
   "synthetic": true,
+  "source": "authored synthetic RootTrace known-fault fixture",
   "dataset": "database_corruption.jsonl",
   "expected": {
     "layer": "database",
