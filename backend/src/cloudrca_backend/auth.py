@@ -292,7 +292,7 @@ class Login:
                 "github_id": person.github_id, "session_id": session_id, "session_token": token,
                 "csrf_token": secrets.token_urlsafe(32),
             })
-            return RedirectResponse("/ui/", status_code=303)
+            return RedirectResponse("/app/", status_code=303)
 
         @app.get("/auth/me")
         def me(request: Request) -> dict[str, object]:

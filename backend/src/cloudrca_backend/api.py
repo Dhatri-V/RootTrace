@@ -809,7 +809,8 @@ def with_shop_deployments(runner: AnalysisRunner, repository: JobRepository, sho
     return run
 
 
-WEB_DIR = Path(__file__).parent / "web"  # the browser console, served at /ui
+CONSOLE_DIR = Path(__file__).parent / "console"  # built from frontend/, served at /app
+WEB_DIR = Path(__file__).parent / "web"  # the classic console with every detail, served at /ui
 
 
 def create_app(
@@ -850,16 +851,17 @@ def create_app(
 
     @app.get("/", include_in_schema=False)
     def home() -> RedirectResponse:
-        return RedirectResponse("/ui/")
+        return RedirectResponse("/app/")
 
     @app.middleware("http")
     async def always_check_for_a_newer_console(request: Request, call_next: RequestResponseEndpoint) -> Response:
         response = await call_next(request)
-        if request.url.path.startswith("/ui"):
+        if request.url.path.startswith(("/app", "/ui")):
             # Without this, browsers keep showing an old console after an update.
             response.headers["Cache-Control"] = "no-cache"
         return response
 
+    app.mount("/app", StaticFiles(directory=CONSOLE_DIR, html=True), name="app")
     app.mount("/ui", StaticFiles(directory=WEB_DIR, html=True), name="ui")
 
     async def intake_body(request: Request, x_api_key: str | None) -> tuple[str, bytes]:

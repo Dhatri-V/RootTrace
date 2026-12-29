@@ -19,7 +19,11 @@ def test_api_serves_the_browser_console(tmp_path: Path) -> None:
     client = TestClient(create_app(tmp_path / "jobs.sqlite3"))
 
     home = client.get("/", follow_redirects=False)
-    assert home.status_code in {302, 307} and home.headers["location"] == "/ui/"
+    assert home.status_code in {302, 307} and home.headers["location"] == "/app/"
+    page = client.get("/app/")
+    assert page.status_code == 200 and '<div id="root">' in page.text and page.headers["cache-control"] == "no-cache"
+    for asset, marker in (("app.js", "Roll back "), ("app.css", ".trace")):
+        assert marker in client.get(f"/app/{asset}").text
     page = client.get("/ui/")
     assert page.status_code == 200 and "<title>RootTrace Console</title>" in page.text
     for asset, marker in (("app.js", "async function renderIncident"), ("app.css", ".topbar"), ("sample.jsonl", "vm-worker-08")):

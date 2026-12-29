@@ -1,6 +1,17 @@
 # Development setup
 
-CloudRCA-Agent is developed and run locally with Python 3.12 and `uv`. The supported application consists of the FastAPI backend and the Streamlit dashboard; it has no Node.js, React, Vite, TypeScript, Docker, or container runtime requirement.
+CloudRCA-Agent is developed and run locally with Python 3.12 and `uv`. Running it needs no Node.js, Docker, or container runtime. The React dashboard is built from `frontend/` into `backend/src/cloudrca_backend/console/`, and the build is committed.
+
+## Change the dashboard
+
+Needs Node.js 22.13 or newer. `npm run dev` shows changes live and uses the API on port 8000. Commit the result of `npm run build` with the source; CI fails when they differ.
+
+```bash
+cd frontend
+npm ci
+npm run dev
+npm run lint && npm run format:check && npm test && npm run build
+```
 
 ## Install
 
