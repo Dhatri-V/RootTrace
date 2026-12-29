@@ -1,0 +1,12 @@
+{
+  "scenario_id": "splitwise_concurrency_sqlite_lock",
+  "description": "The synthetic fixture shows a sharp application write-concurrency surge before SQLite lock errors while VM metrics remain healthy.",
+  "synthetic": true,
+  "source": "tests/fixtures/synthetic/splitwise_concurrency_sqlite_lock.jsonl",
+  "dataset": "splitwise_concurrency_sqlite_lock.jsonl",
+  "expected": {
+    "layer": "application",
+    "component_id": "splitwise-api",
+    "cause": "Application write concurrency exceeds SQLite single-writer capacity; database lock errors are downstream symptoms."
+  }
+}

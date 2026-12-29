@@ -1,0 +1,12 @@
+{
+  "scenario_id": "lab_orders_crash",
+  "description": "Issue #20 service-crash fault: Orders is stopped and Gateway cannot reach its upstream.",
+  "synthetic": true,
+  "source": "examples/microservices-lab/README.md, Safe local fault injection / Service crash; synthesized fixture from documented injected fault",
+  "dataset": "lab_orders_crash.jsonl",
+  "expected": {
+    "layer": "application",
+    "component_id": "orders",
+    "cause": "The Orders service process is unavailable; Gateway connection-refused responses are downstream symptoms."
+  }
+}

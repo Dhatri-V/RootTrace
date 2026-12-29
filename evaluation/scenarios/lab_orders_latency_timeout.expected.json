@@ -1,0 +1,12 @@
+{
+  "scenario_id": "lab_orders_latency_timeout",
+  "description": "Issue #20 injected-latency fault: a delayed Gateway-to-Orders hop exceeds the Gateway timeout.",
+  "synthetic": true,
+  "source": "examples/microservices-lab/README.md, Safe local fault injection / Injected latency; synthesized fixture from documented injected fault",
+  "dataset": "lab_orders_latency_timeout.jsonl",
+  "expected": {
+    "layer": "application",
+    "component_id": "orders",
+    "cause": "Injected delay on the Gateway-to-Orders hop causes request timeouts while Orders handler work stays fast."
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "scenario_id": "lab_inventory_latency_timeout",
+  "description": "Issue #20 injected-latency fault: a 3500 ms delay on the Inventory hop exceeds the Orders timeout.",
+  "synthetic": true,
+  "source": "examples/microservices-lab/README.md, Safe local fault injection / Injected latency; synthesized fixture from documented injected fault",
+  "dataset": "lab_inventory_latency_timeout.jsonl",
+  "expected": {
+    "layer": "application",
+    "component_id": "inventory",
+    "cause": "Injected delay on the Orders-to-Inventory hop causes upstream timeouts; the Inventory handler itself stays fast."
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "scenario_id": "lab_inventory_crash",
+  "description": "Issue #20 service-crash fault: Inventory is stopped, causing upstream Orders and Gateway failures.",
+  "synthetic": true,
+  "source": "examples/microservices-lab/README.md, Safe local fault injection / Service crash; synthesized fixture from documented injected fault",
+  "dataset": "lab_inventory_crash.jsonl",
+  "expected": {
+    "layer": "application",
+    "component_id": "inventory",
+    "cause": "The Inventory service process is unavailable; Orders and Gateway 503 responses are downstream symptoms."
+  }
+}

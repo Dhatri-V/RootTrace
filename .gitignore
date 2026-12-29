@@ -33,3 +33,6 @@ data/extracted/**
 
 # Real incident collections (application logs and metrics) stay local.
 collections/
+
+# Account-specific Gemini free-tier confirmation is local and never committed.
+evaluation/gemini_free_tier_attestation.json
