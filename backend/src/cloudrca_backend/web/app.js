@@ -1185,7 +1185,7 @@ function renderSignIn(message, button) {
   document.querySelector(".mainnav").hidden = true;
   app.innerHTML = pageHead([], "Sign in to RootTrace", esc(message), button);
 }
-async function start() {
+async function openConsole() {
   let login = null;
   try {
     const response = await fetch("/auth/me");
@@ -1280,4 +1280,4 @@ prefersDark.addEventListener("change", drawToggle);
 drawToggle();
 
 checkBackend();
-start();
+openConsole();

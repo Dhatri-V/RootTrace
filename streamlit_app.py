@@ -8,6 +8,7 @@ import re
 import time
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlparse
 
 import streamlit as st
 from cloudrca_backend.api import Artifact, Dataset, Job, Page
@@ -222,8 +223,10 @@ def render() -> None:
     if problem:
         st.title("Sign in to RootTrace")
         st.info(problem)
-        st.link_button("Sign in with GitHub", f"{settings.backend_url}/auth/github")
-        st.caption("Then come back to this page and reload it.")
+        address = settings.public_url or settings.backend_url
+        st.link_button("Sign in with GitHub", f"{address}/auth/github")
+        # Browsers keep separate cookies for localhost and 127.0.0.1.
+        st.caption(f"Then reload this page. Its address must also start with {urlparse(address).hostname}.")
         return
 
     with st.sidebar:

@@ -19,6 +19,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import Column, Engine, MetaData, String, Table, delete, insert, select, update
+from sqlalchemy.exc import IntegrityError
 from starlette.middleware.sessions import SessionMiddleware
 
 from .live_intake import app_for_key
@@ -124,6 +125,12 @@ class AuthRepository:
         metadata.create_all(engine)
 
     def upsert_identity(self, profile: dict[str, Any]) -> Principal:
+        try:
+            return self._upsert_identity(profile)
+        except IntegrityError:  # the same person signed in from two browsers at once; the row exists now
+            return self._upsert_identity(profile)
+
+    def _upsert_identity(self, profile: dict[str, Any]) -> Principal:
         github_id, login = profile.get("id"), profile.get("login")
         if (
             not isinstance(github_id, int)
@@ -260,7 +267,11 @@ class Login:
         )
 
         @app.get("/auth/github")
-        def sign_in(request: Request) -> RedirectResponse:
+        def sign_in(request: Request, moved: bool = False) -> RedirectResponse:
+            address = urllib.parse.urlparse(config.redirect_uri)
+            if request.url.netloc != address.netloc and not moved:
+                # localhost and 127.0.0.1 have separate cookies, so start where GitHub will send people back.
+                return RedirectResponse(f"{address.scheme}://{address.netloc}/auth/github?moved=1", status_code=302)
             state = secrets.token_urlsafe(32)
             request.session.clear()
             request.session["oauth_state"] = state

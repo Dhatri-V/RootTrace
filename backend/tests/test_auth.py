@@ -18,7 +18,7 @@ from cloudrca_backend.settings import SettingsError
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from itsdangerous import TimestampSigner
-from sqlalchemy import update
+from sqlalchemy import insert, update
 
 ADMIN = 1001
 SETTINGS = {
@@ -183,9 +183,42 @@ def test_github_sign_in_checks_state_and_starts_a_new_session(app: FastAPI, monk
     assert client.get(f"/auth/github/callback?code=x&state={state}").status_code == 401  # a state works once
 
 
+def test_sign_in_moves_to_the_address_github_returns_to(app: FastAPI) -> None:
+    client = TestClient(app, base_url="http://localhost:8000", follow_redirects=False)
+    moved = client.get("/auth/github").headers["location"]
+    assert moved == "http://127.0.0.1:8000/auth/github?moved=1"
+    behind_proxy = client.get("/auth/github?moved=1").headers["location"]  # never moves twice, so it cannot loop
+    assert behind_proxy.startswith("https://github.com/login/oauth/authorize?")
+
+
+def test_two_first_sign_ins_at_once_both_work(database: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    engine = JobRepository(database).engine
+    slow, fast = AuthRepository(engine), AuthRepository(engine)
+    original, calls = slow._upsert_identity, []
+
+    def beaten(profile: dict[str, Any]) -> auth.Principal:
+        calls.append(1)
+        if len(calls) == 1:
+            fast.upsert_identity(profile)
+            with engine.begin() as connection:  # what the slower browser tries after reading "no user yet"
+                connection.execute(insert(auth.users).values(github_id="7", login="seven", updated_at="now"))
+        return original(profile)
+
+    monkeypatch.setattr(slow, "_upsert_identity", beaten)
+    assert slow.upsert_identity({"id": 7, "login": "seven"}).role is Role.PENDING and len(calls) == 2
+
+
+def test_the_dashboard_links_to_the_address_browsers_use(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CLOUDRCA_BACKEND_URL", "http://api:8000")
+    monkeypatch.setenv("GITHUB_REDIRECT_URI", "http://localhost:8100/auth/github/callback")
+    assert DashboardSettings.from_environment().public_url == "http://localhost:8100"
+    monkeypatch.delenv("GITHUB_REDIRECT_URI")
+    assert DashboardSettings.from_environment().public_url is None
+
+
 def test_an_invalid_github_profile_creates_no_session(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(auth, "github_profile", lambda _config, _code: {"id": "forged", "login": "alice"})
-    client = TestClient(app, follow_redirects=False)
+    client = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False)
     state = client.get("/auth/github").headers["location"].split("state=", 1)[1]
     assert client.get(f"/auth/github/callback?code=x&state={state}").status_code == 502
     assert client.get("/auth/me").status_code == 401

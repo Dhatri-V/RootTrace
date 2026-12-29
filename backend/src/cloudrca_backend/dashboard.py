@@ -28,6 +28,8 @@ class DashboardSettings(BaseModel):
 
     backend_url: str = Field(default="http://127.0.0.1:8000")
     timeout_seconds: float = Field(default=5.0, gt=0, le=60)
+    # Where a browser reaches the API. In Docker this differs from backend_url.
+    public_url: str | None = None
 
     @field_validator("backend_url")
     @classmethod
@@ -40,7 +42,11 @@ class DashboardSettings(BaseModel):
 
     @classmethod
     def from_environment(cls) -> DashboardSettings:
-        return cls(backend_url=os.getenv("CLOUDRCA_BACKEND_URL", "http://127.0.0.1:8000"))
+        callback = urlparse(os.getenv("GITHUB_REDIRECT_URI", ""))
+        return cls(
+            backend_url=os.getenv("CLOUDRCA_BACKEND_URL", "http://127.0.0.1:8000"),
+            public_url=f"{callback.scheme}://{callback.netloc}" if callback.netloc else None,
+        )
 
 
 class BackendClientError(RuntimeError):

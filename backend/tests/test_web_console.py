@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,12 @@ def test_api_serves_the_browser_console(tmp_path: Path) -> None:
                           ("app.js", "Frozen until the critical incident is acknowledged"), ("app.css", ".critical-banner")):
         assert marker in client.get(f"/ui/{asset}").text
     assert client.get("/healthz").json() == {"status": "ok"}
+
+
+def test_no_console_function_replaces_another(tmp_path: Path) -> None:
+    script = TestClient(create_app(tmp_path / "jobs.sqlite3")).get("/ui/app.js").text
+    names = re.findall(r"^(?:async )?function (\w+)", script, re.MULTILINE)
+    assert len(names) > 40 and len(names) == len(set(names)), sorted(name for name in set(names) if names.count(name) > 1)
 
 
 def test_browsers_recheck_the_console_so_an_update_shows_at_once(tmp_path: Path) -> None:
