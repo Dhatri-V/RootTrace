@@ -8,9 +8,11 @@ import re
 import time
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlparse
 
 import streamlit as st
 from cloudrca_backend.api import Artifact, Dataset, Job, Page
+from cloudrca_backend.auth import SESSION_COOKIE
 from cloudrca_backend.dashboard import (
     BackendClient,
     BackendClientError,
@@ -217,6 +219,15 @@ def render() -> None:
     st.set_page_config(page_title="CloudRCA", page_icon="🔎", layout="wide")
     st.markdown(STYLE, unsafe_allow_html=True)
     settings = DashboardSettings.from_environment()
+    problem = client(settings).access_problem()
+    if problem:
+        st.title("Sign in to RootTrace")
+        st.info(problem)
+        address = settings.public_url or settings.backend_url
+        st.link_button("Sign in with GitHub", f"{address}/auth/github")
+        # Browsers keep separate cookies for localhost and 127.0.0.1.
+        st.caption(f"Then reload this page. Its address must also start with {urlparse(address).hostname}.")
+        return
 
     with st.sidebar:
         st.markdown(BRAND, unsafe_allow_html=True)
@@ -247,7 +258,8 @@ def render() -> None:
 
 
 def client(settings: DashboardSettings) -> BackendClient:
-    return BackendClient(settings)
+    # Browsers share cookies between ports, so the console's sign-in also works here.
+    return BackendClient(settings, st.context.cookies.get(SESSION_COOKIE))
 
 
 OUTCOME_PILL = {"rca_reported": "ok", "no_anomaly_detected": "ok", "insufficient_evidence": "warn"}

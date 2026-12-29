@@ -1,0 +1,12 @@
+{
+  "scenario_id": "lab_inventory_pool_exhaustion",
+  "description": "Issue #20 SQLite pool fault: every Inventory-process connection is checked out and requests time out acquiring one.",
+  "synthetic": true,
+  "source": "examples/microservices-lab/README.md, Safe local fault injection / SQLite connection-pool exhaustion; synthesized fixture from documented injected fault",
+  "dataset": "lab_inventory_pool_exhaustion.jsonl",
+  "expected": {
+    "layer": "application",
+    "component_id": "inventory",
+    "cause": "Inventory-process SQLite connection-pool exhaustion causes acquire timeouts; this is application-process pool state, not database corruption."
+  }
+}

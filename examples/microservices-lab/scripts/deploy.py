@@ -261,9 +261,11 @@ def deploy(ref: str, ports: dict[str, int]) -> Record:
         return _release(commit, ports, records(), {"action": "deploy"})
 
 
-def rollback(ports: dict[str, int]) -> Record:
+def rollback(ports: dict[str, int], expected: str | None = None) -> Record:
     with _lock():
         history = records()
+        if expected and (not history or history[-1]["commit"] != expected):
+            raise DeployError("A different commit is running now, so nothing was rolled back.")
         target = rollback_target(history)
         extra = {
             "action": "rollback",
@@ -273,12 +275,19 @@ def rollback(ports: dict[str, int]) -> Record:
         return _release(target["commit"], ports, history, extra)
 
 
+def _print(record: Record) -> None:
+    """Leave the diff in changes.jsonl: AWS cuts long output, and RootTrace's rollback must read every record."""
+    print(json.dumps({name: value for name, value in record.items() if name != "diff"}))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port-offset", type=int, default=0, help="add this to every port, to run beside another shop")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("deploy", help="run a commit").add_argument("ref", nargs="?", default="HEAD")
-    commands.add_parser("rollback", help="return to the previous working version")
+    commands.add_parser("rollback", help="return to the previous working version").add_argument(
+        "expected", nargs="?", help="full commit that must be running, or nothing is changed"
+    )
     commands.add_parser("history", help="print every change record")
     commands.add_parser("stop", help="stop the shop and keep its data")
     args = parser.parse_args()
@@ -290,17 +299,17 @@ def main() -> int:
     try:
         if args.command == "history":
             for item in records():
-                print(json.dumps(item))
+                _print(item)
             return 0
         if args.command == "stop":
             with _lock():
                 stop()
             return 0
-        record = deploy(args.ref, ports) if args.command == "deploy" else rollback(ports)
+        record = deploy(args.ref, ports) if args.command == "deploy" else rollback(ports, args.expected)
     except DeployError as error:
         print(error, file=sys.stderr)
         return 1
-    print(json.dumps(record))
+    _print(record)
     if not record["healthy"]:
         print(f"{record['version']} did not start; see {APP / 'logs'}. Run rollback to restore the shop.", file=sys.stderr)
         return 1

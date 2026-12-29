@@ -36,6 +36,15 @@ def test_rollback_skips_broken_and_already_rolled_back_versions() -> None:
         deploy.rollback_target(history)
 
 
+def test_rollback_refuses_when_another_commit_is_running(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(deploy, "STATE", tmp_path)
+    monkeypatch.setattr(deploy, "records", lambda: [version(1, "a"), version(2, "b"), version(3, "c")])
+    monkeypatch.setattr(deploy, "_release", lambda commit, *_: {"commit": commit})
+    with pytest.raises(deploy.DeployError, match="different commit"):
+        deploy.rollback({}, "b")
+    assert deploy.rollback({}, "c") == {"commit": "b"}
+
+
 def test_redeploying_the_same_commit_is_not_a_rollback_target() -> None:
     with pytest.raises(deploy.DeployError):
         deploy.rollback_target([version(1, "a"), version(2, "a")])
@@ -186,7 +195,10 @@ def test_bad_deployment_is_recorded_and_rolled_back_without_losing_orders(tmp_pa
         assert (record["version"], record["commit"], record["previous_commit"]) == ("v2", bad, good)
         assert (record["author"], record["files_changed"]) == ("Test Author", ["orders/app.py"])
         assert record["services_changed"] == ["orders"]
-        assert "INSERT INTO order_items" in record["diff"]
+        # The diff is saved, but not printed: AWS cuts long output, and a rollback has to read every record.
+        saved = (lab / ".deploy" / "changes.jsonl").read_text(encoding="utf-8").splitlines()
+        assert "INSERT INTO order_items" in json.loads(saved[-1])["diff"]
+        assert "diff" not in record and '"diff"' not in run("history").stdout
         assert record["deployed_at"].endswith("Z")
         assert order() == 503
 

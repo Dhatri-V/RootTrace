@@ -2,6 +2,7 @@
   "scenario_id": "splitwise_vm_pressure",
   "description": "VM CPU saturation and resource pressure precede slow database writes and lock errors.",
   "synthetic": true,
+  "source": "authored synthetic RootTrace known-fault fixture",
   "dataset": "splitwise_vm_pressure.jsonl",
   "expected": {
     "layer": "vm_guest_os",

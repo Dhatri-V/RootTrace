@@ -1,0 +1,9 @@
+{
+  "model": "gemini-3.8-flash",
+  "tier": "unverified",
+  "paid_billing_enabled": null,
+  "key_project_verified": false,
+  "free_model_available": false,
+  "requests_remaining": null,
+  "checked_at": null
+}

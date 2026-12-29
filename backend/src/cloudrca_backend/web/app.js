@@ -3,7 +3,7 @@
 
 const API = "/api/v1";
 const app = document.getElementById("app");
-const state = { incidents: null, artifactsByJob: new Map(), reviewByIncident: new Map(), analysis: null, poller: null, criticalIncident: null, acknowledgedIncidentIds: null, buzzerPlayed: false };
+const state = { incidents: null, artifactsByJob: new Map(), reviewByIncident: new Map(), analysis: null, poller: null, criticalIncident: null, acknowledgedIncidentIds: null, buzzerPlayed: false, person: null, csrf: null };
 const ACKNOWLEDGED_INCIDENTS_KEY = "cloudrca-acknowledged-incidents";
 
 const LAYERS = [
@@ -303,7 +303,8 @@ function reviewButtonsHtml(key, decision, targetLabel) {
 }
 
 async function api(path, options) {
-  const response = await fetch(`${API}${path}`, options);
+  const response = await fetch(`${API}${path}`, state.csrf ? { ...options, headers: { ...options?.headers, "X-CSRF-Token": state.csrf } } : options);
+  if (response.status === 401) { location.reload(); return new Promise(() => {}); }  // the session ended; reloading shows the sign-in page
   if (!response.ok) {
     let detail = `${response.status} ${response.statusText}`;
     try { detail = (await response.json()).detail || detail; } catch { /* keep the status line */ }
@@ -707,8 +708,30 @@ function deploymentPanel(evidence) {
   });
   return `<section class="deployment"><h2>${esc(evidence.status)}</h2>${cards.join("")}</section>`;
 }
-
-async function renderIncident(id) {
+const ROLLBACK_RESULT = {
+  recovered: ["ok", "Recovered"], not_recovered: ["bad", "Not recovered"], blocked: ["bad", "Stopped: needs an engineer"],
+  unknown: ["warn", "Result not known yet"], unsafe: ["warn", "Automatic rollback is not safe here"], unavailable: ["warn", "Rollback is not available right now"],
+};
+function rollbackHtml(rollback) {
+  if (!rollback || rollback.state === "off") return "";
+  const { state: step, detail = {} } = rollback;
+  const change = detail.change;
+  const codes = (list) => (list || []).map((code) => (code === 201 ? "saved" : code ? `failed (${code})` : "no answer")).join(", ");
+  const facts = [
+    change ? `Latest deployment: <b class="mono">${esc(change.version)}</b> ${esc(change.summary || "")} <span class="muted">by ${esc(change.author || "unknown")}, commit <span class="mono">${esc(String(change.commit || "").slice(0, 7))}</span></span>` : "",
+    detail.orders_before ? `Test orders before: ${esc(codes(detail.orders_before))}` : "",
+    detail.orders_after ? `Test orders after: ${esc(codes(detail.orders_after))}` : "",
+    rollback.approved_by ? `<span class="muted">Approved by ${esc(rollback.approved_by)} at ${esc(when(rollback.approved_at, false))} UTC</span>` : "",
+  ].filter(Boolean).map((fact) => `<div>${fact}</div>`).join("");
+  const checks = (detail.checks || []).map((check) => `<li>${status(check.passed ? "ok" : "bad", check.name)} <span class="muted">${esc(check.detail)}</span></li>`).join("");
+  const result = ROLLBACK_RESULT[step];
+  const banner = result ? `<div class="alert ${result[0]}">${ICON[result[0]]}<div><b>${esc(result[1])}</b>${esc(detail.message || "An engineer needs to decide. See the failed checks.")}</div></div>` : "";
+  const running = step === "running" ? `<div class="alert info">${ICON.info}<div><b>Rolling back and testing the shop</b>This can take a few minutes.</div></div>` : "";
+  const button = ["ready", "blocked"].includes(step) && change
+    ? `<div><button type="button" class="btn primary" data-rollback="${esc(change.version)}">${step === "blocked" ? "Approve and try again" : `Approve and undo ${esc(change.version)}`}</button></div>`
+    : "";
+  return `<div class="root"><h3>Roll back the bad deployment</h3><div class="stack">${banner}${running}${facts}${checks ? `<ul class="plain">${checks}</ul>` : ""}${button}<div id="rollback-error" class="alert warn" role="alert" hidden></div></div></div>`;
+}async function renderIncident(id) {
   const incidentRenderGeneration = (state.incidentRenderGeneration = (state.incidentRenderGeneration || 0) + 1);
   app.innerHTML = pageHead([["RootTrace", "#/"], ["Incidents", "#/incidents"], ["Incident"]], "Incident") + loading();
   const example = id === "example" ? await loadExample() : null;
@@ -749,8 +772,10 @@ async function renderIncident(id) {
   const reviewerStorageKey = "roottrace-reviewer-name";
   let reviewerName = "";
   try { reviewerName = sessionStorage.getItem(reviewerStorageKey) || ""; } catch { /* session storage is optional */ }
+  if (state.person) reviewerName = state.person.login;  // the server records the signed-in account
   const alternatives = report?.alternative_hypotheses || [];
   let similarHtml = "";
+  let rollback = null;
   const renderCausePanel = () => {
     if (!report) {
       return `<div class="alert info">${ICON.info}<div><b>No root cause report for this incident.</b>${esc(tidy(p.uncertainty || "The analysis did not produce a report."))}</div></div>`;
@@ -766,7 +791,7 @@ async function renderIncident(id) {
     return `<div class="stack">
         <div class="review-identity">
           <label for="reviewer-name">Reviewer name</label>
-          <input id="reviewer-name" type="text" maxlength="100" value="${esc(reviewerName)}" autocomplete="name" aria-describedby="review-save-error">
+          <input id="reviewer-name" type="text" maxlength="100" value="${esc(reviewerName)}"${state.person ? " readonly" : ""} autocomplete="name" aria-describedby="review-save-error">
           <div id="review-save-error" class="alert warn" role="alert"${reviewLoadError ? "" : ' hidden'}>${esc(reviewLoadError || "")}</div>
         </div>
         <div class="review-summary" id="review-summary" aria-live="polite">${esc(reviewSummaryText(review, alternatives.length))}</div>
@@ -777,6 +802,7 @@ async function renderIncident(id) {
           <div class="review-actions" role="group" aria-label="Review probable root cause">${reviewButtonsHtml("root", rootDecision, "probable root cause")}</div>
           ${reviewHistoryHtml("root")}
         </div>
+        <div id="rollback" aria-live="polite">${rollbackHtml(rollback)}</div>
         ${renderFixes()}
         ${similarHtml}
         <div class="grid cols-2"><div><h3>How it happened</h3><ol class="chain">${(report.causal_chain || []).map((e) => `<li>${esc(tidy(e.summary))}</li>`).join("")}</ol></div>
@@ -892,7 +918,17 @@ async function renderIncident(id) {
       <section class="data"><div class="tabs" role="tablist">${tabs.map(([key, label], i) => `<button role="tab" data-tab="${key}" aria-selected="${i === 0}">${esc(label)}</button>`).join("")}</div><div class="tab-panel" id="data-panel">${panels[tabs[0][0]]()}</div></section></div>
       <aside class="cause" id="panel" aria-label="Root cause and fixes">${panels.cause()}</aside></div>`;
   const dataPanel = document.getElementById("data-panel");
+  const rollbackPath = `/incidents/${encodeURIComponent(incident.artifact_id)}/rollback`;
+  const refreshRollback = async (next) => {
+    rollback = await next;
+    // The user may have opened another incident while this was loading.
+    if (state.incidentRenderGeneration !== incidentRenderGeneration || !dataPanel.isConnected) return;
+    const box = document.getElementById("rollback");
+    if (box) box.innerHTML = rollbackHtml(rollback);
+    if (["running", "unknown"].includes(rollback.state)) setTimeout(() => refreshRollback(api(rollbackPath).catch(() => rollback)), 3000);
+  };
   if (!example && report) {
+    refreshRollback(api(rollbackPath)).catch(() => { /* the incident is complete without this */ });
     api(`/incidents/${encodeURIComponent(incident.artifact_id)}/similar`).then(async (matches) => {
       if (state.incidentRenderGeneration !== incidentRenderGeneration) return;
       similarHtml = await renderSimilar(matches);
@@ -917,6 +953,24 @@ async function renderIncident(id) {
     if (row && !event.target.closest("pre")) { markLine(row.dataset.event, false); showOnMap(row.dataset.event); }
   });
   const panel = document.getElementById("panel");
+  panel.addEventListener("click", async (event) => {
+    const button = event.target.closest("[data-rollback]");
+    if (!button) return;
+    const input = panel.querySelector("#reviewer-name");
+    const problem = panel.querySelector("#rollback-error");
+    const name = input.value.trim();
+    if (!name) { problem.textContent = "Enter your name in the Reviewer name box above to approve."; problem.hidden = false; input.focus(); return; }
+    button.disabled = true;
+    reviewerName = name;
+    try { sessionStorage.setItem(reviewerStorageKey, reviewerName); } catch { /* optional */ }
+    try {
+      await refreshRollback(api(rollbackPath, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approver_name: name, version: button.dataset.rollback }) }));
+    } catch (error) {
+      problem.textContent = `Could not start the rollback: ${error instanceof Error ? error.message : error}`;
+      problem.hidden = false;
+      button.disabled = false;
+    }
+  });
   panel.addEventListener("click", async (event) => {
     const button = event.target.closest("button[data-review-key]");
     if (!button || !report || button.disabled) return;
@@ -1122,6 +1176,56 @@ function renderHow() {
     container("What is AI and what is code", `<div class="grid cols-2"><div><h3>Plain code</h3><ul class="plain"><li>Collecting logs and metrics</li><li>Normalizing and removing duplicates</li><li>Routing events to layers and grouping incidents</li><li>Anomaly rules and correlation scoring</li><li>Checking every AI answer against the evidence</li></ul></div><div><h3>AI agents</h3><ul class="plain"><li>Database agent (A1) and VM agent (A2)</li><li>Hypervisor agent (A3) when host data exists</li><li>Main RCA agent: root cause, cause-and-effect chain, fixes</li></ul></div></div>`);
 }
 
+// ---------- login (only when the server has it turned on) ----------
+const ROLES = [["pending", "No access"], ["viewer", "Viewer"], ["engineer", "Engineer"], ["admin", "Admin"]];
+async function renderTeam() {
+  app.innerHTML = loading();
+  const people = await api("/team/members");
+  app.innerHTML = pageHead([["RootTrace", "#/"], ["Team", "#/team"]], "Team", "New people get no access until you choose a role. Viewers can look. Engineers can also run analyses and approve.") +
+    `<div id="team-error" class="alert bad" role="alert" hidden></div><div class="table-wrap"><table><thead><tr><th>GitHub account</th><th>Name</th><th>Access</th></tr></thead><tbody>${people.map((person) =>
+      `<tr><td>${esc(person.login)}</td><td>${esc(person.name || "")}</td><td><select data-person="${esc(person.github_id)}" aria-label="${esc(`Access for ${person.login}`)}">${ROLES.map(([value, label]) =>
+        `<option value="${value}"${value === person.role ? " selected" : ""}>${label}</option>`).join("")}</select></td></tr>`).join("")}</tbody></table></div>`;
+  app.querySelectorAll("select[data-person]").forEach((select) => select.addEventListener("change", async () => {
+    const problem = document.getElementById("team-error");
+    problem.hidden = true;
+    try {
+      await api(`/team/members/${encodeURIComponent(select.dataset.person)}/role`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ role: select.value }) });
+    } catch (error) {
+      await renderTeam();
+      const shown = document.getElementById("team-error");
+      shown.textContent = `Not changed: ${error.message}`;
+      shown.hidden = false;
+    }
+  }));
+}
+function renderSignIn(message, button) {
+  document.querySelector(".mainnav").hidden = true;
+  app.innerHTML = pageHead([], "Sign in to RootTrace", esc(message), button);
+}
+async function openConsole() {
+  let login = null;
+  try {
+    const response = await fetch("/auth/me");
+    if (response.status === 401) return renderSignIn("Use your GitHub account to see the team's incidents.", '<a class="btn primary" href="/auth/github">Sign in with GitHub</a>');
+    if (response.ok) login = await response.json();
+  } catch { /* the pages show that the API is unreachable */ }
+  if (login?.login_required) {
+    state.person = login.user;
+    state.csrf = login.csrf_token;
+    const signOut = document.getElementById("sign-out");
+    signOut.hidden = false;
+    signOut.title = `Signed in as ${login.user.login}`;
+    signOut.addEventListener("click", async () => {
+      await fetch("/auth/logout", { method: "POST", headers: { "X-CSRF-Token": state.csrf } }).catch(() => {});
+      location.reload();
+    });
+    if (login.user.role === "pending") return renderSignIn(`You are signed in as ${login.user.login}. An admin has to let you in first.`, "");
+    document.getElementById("team-link").hidden = login.user.role !== "admin";
+  }
+  window.addEventListener("hashchange", route);
+  route();
+}
+
 // ---------- router ----------
 async function route() {
   clearInterval(state.poller);
@@ -1135,6 +1239,7 @@ async function route() {
     else if (section === "incidents") await renderIncidents();
     else if (section === "analyze") { renderAnalyze(); if (state.analysis?.job && ["queued", "running"].includes(state.analysis.job.status)) poll(); }
     else if (section === "how") renderHow();
+    else if (section === "team") await renderTeam();
     else await renderDashboard();
   } catch (error) {
     app.innerHTML = failure(error);
@@ -1191,6 +1296,5 @@ document.getElementById("theme-toggle").addEventListener("click", () => {
 prefersDark.addEventListener("change", drawToggle);
 drawToggle();
 
-window.addEventListener("hashchange", route);
 checkBackend();
-route();
+openConsole();

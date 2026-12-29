@@ -2,6 +2,7 @@
   "scenario_id": "splitwise_write_concurrency",
   "description": "SQLite lock errors follow a sharp application write-concurrency increase while the VM remains healthy.",
   "synthetic": true,
+  "source": "authored synthetic RootTrace known-fault fixture",
   "dataset": "splitwise_write_concurrency.jsonl",
   "expected": {
     "layer": "application",

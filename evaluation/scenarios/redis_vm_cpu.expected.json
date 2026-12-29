@@ -2,6 +2,7 @@
   "scenario_id": "redis_vm_cpu",
   "description": "Guest CPU saturation precedes Redis latency and client timeouts.",
   "synthetic": true,
+  "source": "authored synthetic RootTrace known-fault fixture",
   "dataset": "redis_vm_cpu.jsonl",
   "expected": {
     "layer": "vm_guest_os",
