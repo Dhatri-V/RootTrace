@@ -9,6 +9,24 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .contracts import EvidenceReference, NormalizedEvent, RCAReport, Severity
 from .correlation import CorrelationGraph
+from .deployment_correlation import DeploymentEvidence
+
+
+def render_deployments(evidence: DeploymentEvidence) -> str:
+    """Indent every untrusted line as literal Markdown code, including multiline errors."""
+    lines = [evidence.status]
+    for match in evidence.matches:
+        record = match.deployment
+        lines.extend(["", f"{match.service}  {record.version}  {record.commit}",
+                      f"{record.author}  {record.deployed_at.isoformat()}", *match.reasons,
+                      "Changed files: " + (", ".join(record.files_changed) or "(none)"), match.comparison])
+        for change in match.lines:
+            number = f"+{change.new_line}" if change.new_line else f"-{change.old_line}"
+            refs = " [trace: " + ", ".join(change.references) + "]" if change.references else ""
+            lines.append(f"{change.path}:{number}  {change.text}{refs}")
+        lines.append("Related errors")
+        lines.extend(f"{e.timestamp.isoformat()} [{e.event_id}] {e.message}" for e in match.errors)
+    return "\n## Deployment evidence\n\n" + "".join("    " + part + "\n" for line in lines for part in line.replace("\r", "\n").split("\n"))
 
 
 class ReportIntegrityError(ValueError):

@@ -2,6 +2,8 @@
 # Run from the repository root:  docker compose -f deployment/compose.yaml up --build
 # Dashboard: http://localhost:8600   API: http://localhost:8100/docs
 # Needs a .env in the repository root (keys stay there; it is never copied into an image).
+# For the GitHub login, add --env-file .env to the command, and give the GitHub app the callback address
+# http://localhost:8100/auth/github/callback.
 
 x-app-env: &app-env
   CLOUDRCA_DATABASE_URL: postgresql+psycopg://cloudrca:cloudrca-local@postgres:5432/cloudrca
@@ -10,6 +12,8 @@ x-app-env: &app-env
   AWS_REGION: ap-south-1
   AWS_ACCESS_KEY_ID: local-only
   AWS_SECRET_ACCESS_KEY: local-only
+
+x-login-address: &login-address ${GITHUB_REDIRECT_URI_DOCKER:-http://localhost:8100/auth/github/callback}
 
 services:
   postgres:
@@ -30,7 +34,14 @@ services:
 
   api:
     build: { context: .., dockerfile: deployment/Dockerfile, target: api }
-    environment: *app-env
+    environment:
+      <<: *app-env
+      # Empty values keep the login off.
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      GITHUB_REDIRECT_URI: *login-address
+      ROOTTRACE_SESSION_SECRET: ${ROOTTRACE_SESSION_SECRET:-}
+      ROOTTRACE_GITHUB_ADMIN_IDS: ${ROOTTRACE_GITHUB_ADMIN_IDS:-}
     ports: ["8100:8000"]
     depends_on:
       postgres: { condition: service_healthy }
@@ -66,5 +77,6 @@ services:
     build: { context: .., dockerfile: deployment/Dockerfile, target: dashboard }
     environment:
       CLOUDRCA_BACKEND_URL: http://api:8000
+      GITHUB_REDIRECT_URI: *login-address
     ports: ["8600:8501"]
     depends_on: [api]

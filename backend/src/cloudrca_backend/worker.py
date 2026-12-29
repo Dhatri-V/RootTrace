@@ -51,7 +51,7 @@ def main() -> None:
         raise SystemExit("CLOUDRCA_JOB_QUEUE_URL is required for the worker")
     database = os.getenv("CLOUDRCA_DATABASE_URL", "") or os.getenv("CLOUDRCA_API_DATABASE", "data/cloudrca.sqlite3")
     repository = JobRepository(database, blob_store_from_env())
-    runner = build_production_pipeline(repository.dataset_content)
+    runner = build_production_pipeline(repository.dataset_content, deployment_lookup=repository.latest_deployment)
     stopping = False
 
     def stop(_signal: int, _frame: FrameType | None) -> None:

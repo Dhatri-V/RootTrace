@@ -24,11 +24,11 @@ flowchart LR
 | 5. Deploy | GitHub Actions, Terraform, AWS | [shop.yml](../.github/workflows/shop.yml), [an automatic deployment](https://github.com/Dhatri-V/RootTrace/actions/runs/52359730812) | Done |
 | 6. Monitor | CloudWatch logs and alarm | [#76](https://github.com/Dhatri-V/RootTrace/pull/76) | Done |
 | 7a. Find the cause | RootTrace agents and evidence checks | [#77](https://github.com/Dhatri-V/RootTrace/pull/77), [#78](https://github.com/Dhatri-V/RootTrace/pull/78) | Done |
-| 7b. Find the commit | Fixed matching rules | [#80](https://github.com/Dhatri-V/RootTrace/pull/80) | In progress |
+| 7b. Find the commit | Fixed matching rules | [#80](https://github.com/Dhatri-V/RootTrace/pull/80) | Merged and tested; not yet run on a live AWS failure |
 | 7c. Roll back after approval | RootTrace and the shop's deploy tool | [#79](https://github.com/Dhatri-V/RootTrace/pull/79), [the demo on AWS](#one-failure-from-start-to-finish) | Done |
-| 7d. Open a fix pull request | GitHub | [#40](https://github.com/Dhatri-V/RootTrace/issues/40) | Planned |
-| 8a. Incident history | OLAP tables | [#69](https://github.com/Dhatri-V/RootTrace/issues/69) | Planned |
-| 8b. Measure accuracy | Evaluation scenarios | [Scenarios](../evaluation/README.md) are ready, results are not ([#34](https://github.com/Dhatri-V/RootTrace/issues/34)) | In progress |
+| 7d. Open a fix pull request | GitHub | [#88](https://github.com/Dhatri-V/RootTrace/pull/88) | Built and tested with a stand-in for GitHub; not yet run for real |
+| 8a. Incident history | OLAP tables | [#87](https://github.com/Dhatri-V/RootTrace/pull/87) | Done |
+| 8b. Measure accuracy | Evaluation scenarios | [First real results](../evaluation/README.md#results), including the mistakes ([#34](https://github.com/Dhatri-V/RootTrace/issues/34)) | In progress |
 
 ## 1. Plan
 
@@ -43,7 +43,7 @@ The shop has three small services (gateway, orders, inventory). RootTrace is a s
 The two kinds of data are kept apart:
 
 - **OLTP (live transactions):** the shop's orders. Many small writes that must be fast and correct.
-- **OLAP (analysis):** the incident history. Fewer, larger questions, such as "which fix worked for this error?" This part is planned in #69.
+- **OLAP (analysis):** the incident history. Fewer, larger questions, such as "which fix worked for this error?" They are answered from their own table on the console's History page.
 
 Keeping them apart means heavy analysis never slows down customers' orders.
 
@@ -67,20 +67,20 @@ The shop sends its logs to CloudWatch. An alarm fires when three orders fail wit
 
 - **Checked, not trusted:** a report that cites unknown evidence is rejected. So is one that blames an error that had already cleared. The AI must correct it, or the analysis fails.
 - **Real example:** on 28 December we stopped the orders service on AWS. The AI first blamed old out-of-stock errors. RootTrace rejected that, and the accepted report named the orders service refusing connections. It took two corrections.
-- **Approved rollback (#79):** fixed rules decide if a rollback is safe, one person approves, and test orders before and after show whether the shop recovered. There is no login yet, so RootTrace must stay on a trusted network ([#36](https://github.com/Dhatri-V/RootTrace/issues/36)).
+- **Approved rollback (#79):** fixed rules decide if a rollback is safe, one person approves, and test orders before and after show whether the shop recovered. The GitHub login is optional; without it, RootTrace must stay on a trusted network ([#36](https://github.com/Dhatri-V/RootTrace/issues/36)).
 
 ## 8. Learn
 
-The incident history will show which fix worked for which error. The evaluation will compare RootTrace with one plain Gemini request. **There are no accuracy results yet**, so we claim none.
+The incident history shows which fix worked for which error. The evaluation compares RootTrace with one plain Gemini request. **The first round does not show that RootTrace is more accurate**; it showed a mistake, which was then fixed (#90). See the [results](../evaluation/README.md#results).
 
 ## One failure from start to finish
 
 1. A developer merges a bad commit. The pipeline deploys it and records the commit.
 2. Orders fail with a 503, and the CloudWatch alarm fires.
 3. RootTrace collects the logs and reports the cause with evidence.
-4. It shows the deployment that matches the failure, with its commit and author. Showing the changed lines is in progress (#80).
+4. It names the suspected commit with its author, and shows the changed lines when they are available (#80).
 5. An engineer approves the rollback. Test orders go from failed to saved.
-6. RootTrace opens a fix pull request, which goes back to step 1 as a good commit (#40, planned).
+6. RootTrace opens a fix pull request, which goes back to step 1 as a good commit (#88). An engineer approves opening it, and an engineer merges it.
 
 **Steps 1 to 5 were run in one go on AWS with the real AI on 28 December 2026:**
 
@@ -93,7 +93,7 @@ The incident history will show which fix worked for which error. The evaluation 
 | 21:35:59 | The rollback is approved, after all four safety checks passed |
 | 21:36:21 | Recovered: three test orders failed before the rollback, and three were saved after it |
 
-The approval was given by an AI assistant for the team, and is recorded that way. The bad commit was then [undone in `main`](https://github.com/Dhatri-V/RootTrace/pull/83) by hand, because step 6 is not built yet. This is one successful run, not a measure of accuracy.
+The approval was given by an AI assistant for the team, and is recorded that way. The bad commit was then [undone in `main`](https://github.com/Dhatri-V/RootTrace/pull/83) by hand, because step 6 was not built then. This is one successful run, not a measure of accuracy.
 
 ## Horizontal scaling
 

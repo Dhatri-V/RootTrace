@@ -1,0 +1,1 @@
+{"cloudrca_record":"app.error","timestamp":"2026-10-30T10:04:00Z","source":"demo","level":"error","service":"orders","reported_by":"application","instance_id":"demo-node","error_class":"InventoryError","message":"Synthetic failure at examples/microservices-lab/orders/app.py:55"}

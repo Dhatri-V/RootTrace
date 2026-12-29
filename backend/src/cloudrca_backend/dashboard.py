@@ -16,6 +16,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator
 
 from .api import Artifact, Dataset, Job, Page
+from .auth import SESSION_COOKIE
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
 
@@ -27,6 +28,8 @@ class DashboardSettings(BaseModel):
 
     backend_url: str = Field(default="http://127.0.0.1:8000")
     timeout_seconds: float = Field(default=5.0, gt=0, le=60)
+    # Where a browser reaches the API. In Docker this differs from backend_url.
+    public_url: str | None = None
 
     @field_validator("backend_url")
     @classmethod
@@ -39,7 +42,11 @@ class DashboardSettings(BaseModel):
 
     @classmethod
     def from_environment(cls) -> DashboardSettings:
-        return cls(backend_url=os.getenv("CLOUDRCA_BACKEND_URL", "http://127.0.0.1:8000"))
+        callback = urlparse(os.getenv("GITHUB_REDIRECT_URI", ""))
+        return cls(
+            backend_url=os.getenv("CLOUDRCA_BACKEND_URL", "http://127.0.0.1:8000"),
+            public_url=f"{callback.scheme}://{callback.netloc}" if callback.netloc else None,
+        )
 
 
 class BackendClientError(RuntimeError):
@@ -49,8 +56,20 @@ class BackendClientError(RuntimeError):
 class BackendClient:
     """Small client boundary used by Streamlit pages."""
 
-    def __init__(self, settings: DashboardSettings) -> None:
+    def __init__(self, settings: DashboardSettings, session_cookie: str | None = None) -> None:
         self._settings = settings
+        self._session_cookie = session_cookie
+
+    def access_problem(self) -> str | None:
+        """Why this person cannot use the dashboard yet, or None. Without a login, everyone can."""
+        try:
+            identity = self.get_json("/auth/me")
+        except BackendClientError as error:
+            if isinstance(error.__cause__, HTTPError) and error.__cause__.code == 401:
+                return "Sign in with your GitHub account to continue."
+            return None  # the pages explain an unreachable backend themselves
+        user = identity.get("user")
+        return "An admin has to let you in first." if isinstance(user, dict) and user.get("role") == "pending" else None
 
     def health(self) -> dict[str, object]:
         return self.get_json("/healthz")
@@ -126,6 +145,10 @@ class BackendClient:
         return f"{self._settings.backend_url}{path}"
 
     def _request_payload(self, request: Request) -> object:
+        if self._session_cookie:
+            request.add_header("Cookie", f"{SESSION_COOKIE}={self._session_cookie}")
+            if request.get_method() != "GET":
+                request.add_header("X-CSRF-Token", str(self.get_json("/auth/me").get("csrf_token", "")))
         try:
             with urlopen(request, timeout=self._settings.timeout_seconds) as response:  # noqa: S310 - configured local API URL
                 payload: object = json.loads(response.read().decode("utf-8"))

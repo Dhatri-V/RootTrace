@@ -1,3 +1,4 @@
+import os
 import socket
 
 import pytest
@@ -9,7 +10,8 @@ def test_a_stopped_service_is_named_as_a_refused_connection() -> None:
         free.bind(("127.0.0.1", 0))
         port = free.getsockname()[1]
     with pytest.raises(UpstreamUnavailable, match="ConnectionRefusedError"):
-        request_upstream(f"http://127.0.0.1:{port}/orders", timeout=2)
+        # Windows can take just over two seconds to report a refused loopback connection.
+        request_upstream(f"http://127.0.0.1:{port}/orders", timeout=5 if os.name == "nt" else 2)
 
 
 def test_a_slow_service_is_named_as_a_timeout() -> None:

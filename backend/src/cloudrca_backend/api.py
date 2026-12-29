@@ -18,7 +18,7 @@ from uuid import uuid4
 
 import structlog
 import uvicorn
-from fastapi import BackgroundTasks, Body, FastAPI, File, Header, HTTPException, Request, Response, UploadFile
+from fastapi import BackgroundTasks, Body, Depends, FastAPI, File, Header, HTTPException, Request, Response, UploadFile
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -39,12 +39,18 @@ from sqlalchemy import (
     select,
     update,
 )
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.pool import NullPool
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import RequestResponseEndpoint
 
+from .auth import Login, LoginConfig, acting_name, load_login
 from .blob_store import BlobStore, blob_store_from_env
+from .deployment_correlation import Deployment
+from .fix_pull_request import GitHub, GitHubError, load_github, open_fix
+from .incident_history import History, build_row, history_table, summarize
 from .job_queue import JobQueue
 from .live_intake import MAX_BATCH_BYTES, MAX_BATCH_RECORDS, LiveIntake, app_for_key, load_intake_keys, utc_now
 from .shop_rollback import RollbackError, Shop, carry_out, load_shop, plan
@@ -180,6 +186,20 @@ class Rollback(BaseModel):
     detail: dict[str, object] = Field(default_factory=dict)
 
 
+class FixApproval(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    approver_name: str = Field(min_length=1, max_length=100, pattern=r"^[^\r\n]*\S[^\r\n]*$")
+
+
+class FixPullRequest(BaseModel):
+    """``state`` is off, waiting (no successful rollback yet), ready, running, failed or opened."""
+
+    state: str
+    approved_by: str | None = None
+    approved_at: datetime | None = None
+    detail: dict[str, object] = Field(default_factory=dict)
+
+
 class IncidentReviews(BaseModel):
     incident_id: str
     targets: dict[str, TargetReviews]
@@ -203,6 +223,14 @@ def default_runner(payload: dict[str, object]) -> AnalysisResult:
 
 metadata = MetaData()
 schema_versions = Table("schema_version", metadata, Column("version", Integer, primary_key=True, autoincrement=False))
+deployments_table = Table(
+    "deployments", metadata,
+    Column("service", Text, primary_key=True),
+    Column("deployed_at", Text, primary_key=True),
+    Column("identity", Text, primary_key=True),
+    Column("record", Text, nullable=False),
+)
+
 jobs_table = Table(
     "analysis_jobs", metadata,
     Column("job_id", Text, primary_key=True), Column("status", Text, nullable=False),
@@ -241,6 +269,14 @@ incident_reviews_table = Table(
     Column("created_at", Text, nullable=False),
 )
 
+FIX_LIMIT = timedelta(minutes=2)  # longer than the three GitHub calls can take
+fix_requests_table = Table(
+    "fix_pull_requests", metadata,
+    Column("commit_id", Text, primary_key=True),  # one pull request per bad commit, enforced by the database
+    Column("state", Text, nullable=False), Column("approved_by", Text, nullable=False),
+    Column("approved_at", Text, nullable=False), Column("detail", Text, nullable=False),
+)
+
 ROLLBACK_LIMIT = timedelta(minutes=10)  # longer than an attempt should take; after this the result is unknown until it is saved
 rollbacks_table = Table(
     "incident_rollbacks", metadata,
@@ -248,6 +284,8 @@ rollbacks_table = Table(
     Column("state", Text, nullable=False), Column("approved_by", Text, nullable=False),
     Column("approved_at", Text, nullable=False), Column("detail", Text, nullable=False),
 )
+
+incident_history_table = history_table(metadata)
 
 
 def database_engine(database: Path | str) -> Engine:
@@ -280,6 +318,29 @@ class JobRepository:
         self.engine = database_engine(database)
         self.blobs = blobs
         self.migrate()
+
+    def save_deployment(self, record: Deployment) -> None:
+        # A rollback or redeploy can reuse both version and commit at a different time.
+        key = [record.service, record.version, record.commit.lower()]
+        identity = hashlib.sha256(json.dumps(key).encode()).hexdigest()
+        stamp = record.deployed_at.isoformat(timespec="microseconds")
+        payload = record.model_dump_json()
+        with self.engine.begin() as connection:
+            statement = pg_insert(deployments_table) if self.engine.dialect.name == "postgresql" else sqlite_insert(deployments_table)
+            connection.execute(statement.on_conflict_do_nothing(), [
+                dict(service=service, deployed_at=stamp, identity=identity, record=payload)
+                for service in sorted(record.storage_keys)
+            ])
+
+    def latest_deployment(self, service: str, start: datetime, onset: datetime) -> Deployment | None:
+        cols = deployments_table.c
+        query = select(cols.record).where(
+            cols.service == service, cols.deployed_at >= start.isoformat(timespec="microseconds"),
+            cols.deployed_at < onset.isoformat(timespec="microseconds"),
+        ).order_by(cols.deployed_at.desc(), cols.identity).limit(1)
+        with self.engine.connect() as connection:
+            row = connection.scalar(query)
+        return Deployment.model_validate_json(row) if row else None
 
     def migrate(self) -> None:
         metadata.create_all(self.engine)
@@ -400,6 +461,36 @@ class JobRepository:
             targets[target] = TargetReviews(latest=latest, history=history)
         return targets
 
+    def fix_request(self, commit: str) -> FixPullRequest | None:
+        with self.engine.connect() as connection:
+            row = connection.execute(select(fix_requests_table).where(fix_requests_table.c.commit_id == commit)).first()
+        if row is None:
+            return None
+        state, detail, approved_at = str(row.state), json.loads(str(row.detail)), datetime.fromisoformat(str(row.approved_at))
+        if state == "running" and datetime.now(UTC) - approved_at > FIX_LIMIT:
+            state, detail = "failed", {"message": "The last attempt was interrupted. It is safe to try again."}
+        return FixPullRequest(state=state, approved_by=str(row.approved_by), approved_at=approved_at, detail=detail)
+
+    def claim_fix(self, commit: str, approver: str) -> bool:
+        """Only one caller may open the pull request. A failed or interrupted attempt can be tried again."""
+        now, row = datetime.now(UTC), fix_requests_table.c
+        values = {"state": "running", "approved_by": approver, "approved_at": now.isoformat(), "detail": "{}"}
+        stopped = (row.state == "failed") | ((row.state == "running") & (row.approved_at < (now - FIX_LIMIT).isoformat()))
+        try:
+            with self.engine.begin() as connection:
+                if connection.execute(update(fix_requests_table).where(row.commit_id == commit, stopped).values(**values)).rowcount:
+                    return True
+                connection.execute(insert(fix_requests_table).values(commit_id=commit, **values))
+        except IntegrityError:
+            return False
+        return True
+
+    def finish_fix(self, commit: str, state: str, detail: Mapping[str, object]) -> None:
+        with self.engine.begin() as connection:
+            connection.execute(
+                update(fix_requests_table).where(fix_requests_table.c.commit_id == commit).values(state=state, detail=json.dumps(detail))
+            )
+
     def rollback(self, key: str) -> Rollback | None:
         with self.engine.connect() as connection:
             row = connection.execute(select(rollbacks_table).where(rollbacks_table.c.incident_key == key)).first()
@@ -432,6 +523,45 @@ class JobRepository:
             connection.execute(
                 update(rollbacks_table).where(rollbacks_table.c.incident_key == key).values(state=state, detail=json.dumps(detail))
             )
+
+    def history(self) -> History:
+        """Copy new or changed incidents into the history table, then answer from that table alone."""
+        chosen: dict[str, tuple[bool, str, Artifact]] = {}
+        # shortcut: checks every incident on each request, move this to the end of a job once there are thousands.
+        for item in self.query_artifacts(ArtifactKind.INCIDENT, 0, -1)[0]:
+            if item.payload.get("analysis_outcome") == "no_anomaly_detected":
+                continue
+            # For logs analyzed more than once, an explained result wins.
+            rank = (item.payload.get("analysis_outcome") == "rca_reported", item.artifact_id, item)
+            key = str(item.payload.get("incident_id") or item.artifact_id)
+            if key not in chosen or rank[:2] > chosen[key][:2]:
+                chosen[key] = rank
+        with self.engine.connect() as connection:
+            saved = {str(row[0]): row[1] for row in connection.execute(
+                select(artifacts_table.c.job_id, func.count()).group_by(artifacts_table.c.job_id)
+            )}
+            known = {str(row.incident_key): str(row.source) for row in connection.execute(select(incident_history_table))}
+            finished = {
+                str(row.incident_key): {"state": str(row.state), "detail": json.loads(str(row.detail))}
+                for row in connection.execute(select(rollbacks_table).where(rollbacks_table.c.state.in_(("recovered", "not_recovered"))))
+            }
+        for key, (_, _, incident) in chosen.items():
+            rollback = finished.get(key)
+            # A report or event saved after the incident changes the count, so the row is built again.
+            source = f"{incident.artifact_id} {saved.get(incident.job_id)} {rollback['state'] if rollback else ''}"
+            if known.get(key) == source:
+                continue
+            if rollback:
+                rollback["finished_at"] = cast(dict[str, object], rollback["detail"]).get("finished_at")
+            items, ids = self.artifacts(incident.job_id), set(cast(list[str], incident.payload.get("event_ids") or []))
+            report = next((i.payload for i in items if i.kind is ArtifactKind.REPORT and i.payload.get("incident_id") == key), None)
+            events = [i.payload for i in items if i.kind is ArtifactKind.EVENT and i.payload.get("event_id") in ids]
+            values = {"artifact_id": incident.artifact_id, "source": source, **build_row(incident.payload, report, events, rollback)}
+            statement = pg_insert(incident_history_table) if self.engine.dialect.name == "postgresql" else sqlite_insert(incident_history_table)
+            with self.engine.begin() as connection:
+                connection.execute(statement.values(incident_key=key, **values).on_conflict_do_update(index_elements=["incident_key"], set_=values))
+        with self.engine.connect() as connection:
+            return summarize(connection, incident_history_table)
 
     def create(self, payload: dict[str, object]) -> Job:
         now, job_id = datetime.now(UTC), str(uuid4())
@@ -679,11 +809,20 @@ def create_app(
     ingest_keys: Mapping[str, str] | None = None,
     clock: Callable[[], datetime] = utc_now,
     shop: Shop | None = None,
+    login: LoginConfig | None = None,
+    github: GitHub | None = None,
 ) -> FastAPI:
     """With ``queue`` set, jobs go to the queue for the worker service instead of running inside the API."""
     repository = JobRepository(database, blobs)
     intake = LiveIntake(repository.engine)
-    app = FastAPI(title="CloudRCA API", version="1.0.0")
+    gate = Login(login, repository.engine, ingest_keys or {}) if login else None
+    app = FastAPI(title="CloudRCA API", version="1.0.0", dependencies=[Depends(gate.guard)] if gate else [])
+    if gate:
+        gate.add_to(app)
+    else:
+        @app.get("/auth/me")
+        def login_is_off() -> dict[str, bool]:
+            return {"login_required": False}
 
     def dispatch(job_id: str, tasks: BackgroundTasks) -> None:
         if queue is None:
@@ -709,6 +848,27 @@ def create_app(
         return response
 
     app.mount("/ui", StaticFiles(directory=WEB_DIR, html=True), name="ui")
+
+    async def intake_body(request: Request, x_api_key: str | None) -> tuple[str, bytes]:
+        sender = app_for_key(ingest_keys or {}, x_api_key)
+        if sender is None:  # checked before the body is read
+            raise HTTPException(status_code=401, detail="missing or wrong X-API-Key")
+        body = bytearray()
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > MAX_BATCH_BYTES:
+                raise HTTPException(status_code=413, detail="batch exceeds 1 MiB")
+        return sender, bytes(body)
+
+    @app.post("/api/v1/deployments", response_model=Deployment)
+    async def receive_deployment(request: Request, x_api_key: str | None = Header(default=None)) -> Deployment:
+        _, body = await intake_body(request, x_api_key)
+        try:
+            record = Deployment.model_validate_json(body)
+        except ValidationError:
+            raise HTTPException(status_code=422, detail="Invalid deployment record or oversized diff") from None
+        await run_in_threadpool(repository.save_deployment, record)
+        return record
 
     @app.get("/healthz")
     def health() -> dict[str, str]:
@@ -753,14 +913,7 @@ def create_app(
     @app.post("/api/v1/logs", status_code=202, response_model=LogReceipt)
     async def receive_logs(request: Request, tasks: BackgroundTasks, x_api_key: str | None = Header(default=None)) -> LogReceipt:
         """Accept one small batch of live records from an app that has a key."""
-        sender = app_for_key(ingest_keys or {}, x_api_key)
-        if sender is None:  # checked before the body is read
-            raise HTTPException(status_code=401, detail="missing or wrong X-API-Key")
-        body = bytearray()
-        async for chunk in request.stream():
-            body += chunk
-            if len(body) > MAX_BATCH_BYTES:
-                raise HTTPException(status_code=413, detail="batch exceeds 1 MiB")
+        sender, body = await intake_body(request, x_api_key)
         try:
             batch = LogBatch.model_validate_json(bytes(body))
         except ValidationError:
@@ -847,6 +1000,11 @@ def create_app(
         response.offset, response.limit = offset, min(limit, 100)
         return response
 
+    @app.get("/api/v1/history", response_model=History)
+    def incident_history() -> History:
+        """The most common causes, how often each fix worked and how long recovery took."""
+        return repository.history()
+
     @app.get("/api/v1/incidents/{incident_id}", response_model=Artifact)
     def incident_detail(incident_id: str) -> Artifact:
         incident = repository.artifact(ArtifactKind.INCIDENT, incident_id)
@@ -910,12 +1068,12 @@ def create_app(
         return Rollback(state="ready" if decision["safe"] else "unsafe", detail=decision)
 
     @app.post("/api/v1/incidents/{incident_id}/rollback", status_code=202, response_model=Rollback)
-    def approve_rollback(incident_id: str, request: RollbackApproval, tasks: BackgroundTasks) -> Rollback:
+    def approve_rollback(incident_id: str, request: RollbackApproval, tasks: BackgroundTasks, http: Request) -> Rollback:
         """An engineer's approval is the only way to start a rollback."""
         key, report, events, logs = rollback_evidence(incident_id)
         if shop is None or report is None:
             raise HTTPException(status_code=409, detail="rollback is not set up for this incident")
-        if not repository.claim_rollback(key, request.approver_name.strip()):
+        if not repository.claim_rollback(key, acting_name(http, request.approver_name.strip())):
             raise HTTPException(status_code=409, detail="this incident already had its rollback attempt")
 
         def run() -> None:
@@ -924,6 +1082,7 @@ def create_app(
             except Exception as error:  # the attempt must never stay "running"
                 logger.error("shop_rollback_failed", error_type=type(error).__name__)
                 state, detail = "not_recovered", {"message": "The rollback stopped unexpectedly. Check the shop now."}
+            detail["finished_at"] = datetime.now(UTC).isoformat()  # before saving, which can need several tries
             for wait in (1, 4, 10, 0):  # the shop has already changed, so a busy database must not lose the result
                 try:
                     repository.finish_rollback(key, state, detail)
@@ -938,6 +1097,44 @@ def create_app(
         tasks.add_task(run)
         return cast(Rollback, repository.rollback(key))
 
+    def recovered_change(key: str) -> tuple[str, dict[str, object]] | None:
+        """The commit an engineer approved undoing, once test orders proved that undoing it worked."""
+        done = repository.rollback(key)
+        change = done.detail.get("change") if done and done.state == "recovered" else None
+        return (str(change["commit"]), done.detail) if done and isinstance(change, dict) and change.get("commit") else None
+
+    @app.get("/api/v1/incidents/{incident_id}/fix-pull-request", response_model=FixPullRequest)
+    def fix_status(incident_id: str) -> FixPullRequest:
+        found = recovered_change(str(incident_detail(incident_id).payload.get("incident_id")))
+        saved = repository.fix_request(found[0]) if found else None
+        if saved and (saved.state != "failed" or github):
+            return saved
+        return FixPullRequest(state="off" if github is None else "ready" if found else "waiting")
+
+    @app.post("/api/v1/incidents/{incident_id}/fix-pull-request", status_code=201, response_model=FixPullRequest)
+    def approve_fix(incident_id: str, request: FixApproval, http: Request) -> FixPullRequest:
+        """Open one pull request that reverts the rolled-back change. Only an engineer can merge it."""
+        key, report, events, _ = rollback_evidence(incident_id)
+        found = recovered_change(key)
+        if github is None or report is None:
+            raise HTTPException(status_code=409, detail="fix pull requests are not set up for this incident")
+        if found is None:
+            raise HTTPException(status_code=409, detail="an approved rollback must fix the shop first")
+        commit, detail = found
+        approver = acting_name(http, request.approver_name.strip())
+        if not repository.claim_fix(commit, approver):
+            raise HTTPException(status_code=409, detail="this bad change already has its fix pull request")
+        try:
+            state, result = "opened", open_fix(github, report, events, detail, approver)
+        except GitHubError as error:
+            state, result = "failed", {"message": str(error)}
+        except Exception as error:  # the attempt must never stay "running"
+            logger.error("fix_pull_request_failed", error_type=type(error).__name__)
+            state, result = "failed", {"message": "Something unexpected stopped it. It is safe to try again."}
+        repository.finish_fix(commit, state, result)
+        logger.info("fix_pull_request_finished", state=state)
+        return cast(FixPullRequest, repository.fix_request(commit))
+
     @app.get("/api/v1/incidents/{incident_id}/reviews", response_model=IncidentReviews)
     def incident_reviews(incident_id: str) -> IncidentReviews:
         try:
@@ -947,12 +1144,12 @@ def create_app(
         return IncidentReviews(incident_id=incident_id, targets=targets)
 
     @app.post("/api/v1/incidents/{incident_id}/reviews", status_code=201, response_model=ReviewDecision)
-    def save_incident_review(incident_id: str, request: ReviewDecisionRequest) -> ReviewDecision:
+    def save_incident_review(incident_id: str, request: ReviewDecisionRequest, http: Request) -> ReviewDecision:
         try:
             return repository.save_review(
                 incident_id,
                 request.target,
-                request.reviewer_name,
+                acting_name(http, request.reviewer_name),
                 request.decision,
             )
         except KeyError:
@@ -961,9 +1158,9 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(error)) from None
 
     @app.delete("/api/v1/incidents/{incident_id}/reviews", status_code=201, response_model=ReviewDecision)
-    def clear_incident_review(incident_id: str, target: str, reviewer_name: str) -> ReviewDecision:
+    def clear_incident_review(incident_id: str, target: str, reviewer_name: str, http: Request) -> ReviewDecision:
         try:
-            return repository.save_review(incident_id, target, reviewer_name, "cleared")
+            return repository.save_review(incident_id, target, acting_name(http, reviewer_name), "cleared")
         except KeyError:
             raise HTTPException(status_code=404, detail="incident not found") from None
         except ValueError as error:
@@ -1020,9 +1217,11 @@ def main() -> None:
     if queue_url:
         from .job_queue import SqsJobQueue
 
-        uvicorn.run(create_app(database, queue=SqsJobQueue(queue_url), blobs=blob_store_from_env(), ingest_keys=load_intake_keys(os.environ), shop=load_shop(os.environ)), host=host, port=port)
+        uvicorn.run(create_app(database, queue=SqsJobQueue(queue_url), blobs=blob_store_from_env(), ingest_keys=load_intake_keys(os.environ), shop=load_shop(os.environ), github=load_github(os.environ), login=load_login(os.environ)), host=host, port=port)
         return
     from .pipeline import build_production_pipeline
 
-    runner = build_production_pipeline(JobRepository(database).dataset_content)
-    uvicorn.run(create_app(database, runner, ingest_keys=load_intake_keys(os.environ), shop=load_shop(os.environ)), host=host, port=port)
+    repository = JobRepository(database)
+    runner = build_production_pipeline(repository.dataset_content, deployment_lookup=repository.latest_deployment)
+    app = create_app(database, runner, ingest_keys=load_intake_keys(os.environ), shop=load_shop(os.environ), github=load_github(os.environ), login=load_login(os.environ))
+    uvicorn.run(app, host=host, port=port)
