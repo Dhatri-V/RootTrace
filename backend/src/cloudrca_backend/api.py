@@ -18,7 +18,7 @@ from uuid import uuid4
 
 import structlog
 import uvicorn
-from fastapi import BackgroundTasks, Body, FastAPI, File, Header, HTTPException, Request, Response, UploadFile
+from fastapi import BackgroundTasks, Body, Depends, FastAPI, File, Header, HTTPException, Request, Response, UploadFile
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -44,6 +44,7 @@ from sqlalchemy.pool import NullPool
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import RequestResponseEndpoint
 
+from .auth import Login, LoginConfig, acting_name, load_login
 from .blob_store import BlobStore, blob_store_from_env
 from .job_queue import JobQueue
 from .live_intake import MAX_BATCH_BYTES, MAX_BATCH_RECORDS, LiveIntake, app_for_key, load_intake_keys, utc_now
@@ -679,11 +680,19 @@ def create_app(
     ingest_keys: Mapping[str, str] | None = None,
     clock: Callable[[], datetime] = utc_now,
     shop: Shop | None = None,
+    login: LoginConfig | None = None,
 ) -> FastAPI:
     """With ``queue`` set, jobs go to the queue for the worker service instead of running inside the API."""
     repository = JobRepository(database, blobs)
     intake = LiveIntake(repository.engine)
-    app = FastAPI(title="CloudRCA API", version="1.0.0")
+    gate = Login(login, repository.engine, ingest_keys or {}) if login else None
+    app = FastAPI(title="CloudRCA API", version="1.0.0", dependencies=[Depends(gate.guard)] if gate else [])
+    if gate:
+        gate.add_to(app)
+    else:
+        @app.get("/auth/me")
+        def login_is_off() -> dict[str, bool]:
+            return {"login_required": False}
 
     def dispatch(job_id: str, tasks: BackgroundTasks) -> None:
         if queue is None:
@@ -910,12 +919,12 @@ def create_app(
         return Rollback(state="ready" if decision["safe"] else "unsafe", detail=decision)
 
     @app.post("/api/v1/incidents/{incident_id}/rollback", status_code=202, response_model=Rollback)
-    def approve_rollback(incident_id: str, request: RollbackApproval, tasks: BackgroundTasks) -> Rollback:
+    def approve_rollback(incident_id: str, request: RollbackApproval, tasks: BackgroundTasks, http: Request) -> Rollback:
         """An engineer's approval is the only way to start a rollback."""
         key, report, events, logs = rollback_evidence(incident_id)
         if shop is None or report is None:
             raise HTTPException(status_code=409, detail="rollback is not set up for this incident")
-        if not repository.claim_rollback(key, request.approver_name.strip()):
+        if not repository.claim_rollback(key, acting_name(http, request.approver_name.strip())):
             raise HTTPException(status_code=409, detail="this incident already had its rollback attempt")
 
         def run() -> None:
@@ -947,12 +956,12 @@ def create_app(
         return IncidentReviews(incident_id=incident_id, targets=targets)
 
     @app.post("/api/v1/incidents/{incident_id}/reviews", status_code=201, response_model=ReviewDecision)
-    def save_incident_review(incident_id: str, request: ReviewDecisionRequest) -> ReviewDecision:
+    def save_incident_review(incident_id: str, request: ReviewDecisionRequest, http: Request) -> ReviewDecision:
         try:
             return repository.save_review(
                 incident_id,
                 request.target,
-                request.reviewer_name,
+                acting_name(http, request.reviewer_name),
                 request.decision,
             )
         except KeyError:
@@ -961,9 +970,9 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(error)) from None
 
     @app.delete("/api/v1/incidents/{incident_id}/reviews", status_code=201, response_model=ReviewDecision)
-    def clear_incident_review(incident_id: str, target: str, reviewer_name: str) -> ReviewDecision:
+    def clear_incident_review(incident_id: str, target: str, reviewer_name: str, http: Request) -> ReviewDecision:
         try:
-            return repository.save_review(incident_id, target, reviewer_name, "cleared")
+            return repository.save_review(incident_id, target, acting_name(http, reviewer_name), "cleared")
         except KeyError:
             raise HTTPException(status_code=404, detail="incident not found") from None
         except ValueError as error:
@@ -1020,9 +1029,9 @@ def main() -> None:
     if queue_url:
         from .job_queue import SqsJobQueue
 
-        uvicorn.run(create_app(database, queue=SqsJobQueue(queue_url), blobs=blob_store_from_env(), ingest_keys=load_intake_keys(os.environ), shop=load_shop(os.environ)), host=host, port=port)
+        uvicorn.run(create_app(database, queue=SqsJobQueue(queue_url), blobs=blob_store_from_env(), ingest_keys=load_intake_keys(os.environ), shop=load_shop(os.environ), login=load_login(os.environ)), host=host, port=port)
         return
     from .pipeline import build_production_pipeline
 
     runner = build_production_pipeline(JobRepository(database).dataset_content)
-    uvicorn.run(create_app(database, runner, ingest_keys=load_intake_keys(os.environ), shop=load_shop(os.environ)), host=host, port=port)
+    uvicorn.run(create_app(database, runner, ingest_keys=load_intake_keys(os.environ), shop=load_shop(os.environ), login=load_login(os.environ)), host=host, port=port)

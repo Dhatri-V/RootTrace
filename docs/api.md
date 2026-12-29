@@ -30,4 +30,14 @@ The server allows it only when the report's confidence is at least 0.7, a new er
 
 RootTrace places three test orders before and three after. The result is `recovered` only if every later order is saved, otherwise `not_recovered`. After 10 minutes without a result it shows `unknown` until one is saved. Each incident gets one attempt. A `blocked` approval changed nothing and can be given again. The deploy tool refuses if a newer commit is running by then. Test orders that succeed are real orders in the shop.
 
-There is no login yet, so anyone who can reach the API can approve. Keep it on your own machine or a trusted network.
+Without the login below, anyone who can reach the API can approve. Then keep it on your own machine or a trusted network.
+
+## Optional GitHub login
+
+Off until `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` are set; `.env.example` lists all five settings. With an incomplete setup the server refuses to start.
+
+- Everyone on the team sees the same incidents, including those from AWS and those from before the login was turned on.
+- Roles: `pending` (no access, the default for new people), `viewer` (read only), `engineer` (also run analyses, review and approve a rollback), `admin` (also change roles on the Team page). Accounts in `ROOTTRACE_GITHUB_ADMIN_IDS` are always admins.
+- Reviews and rollback approvals record the signed-in GitHub account and ignore any typed name.
+- Programs that watch logs send a key from `CLOUDRCA_INGEST_KEYS` as `X-API-Key`. It can only upload a dataset and start its analysis. For `watch_live.py` and `aws/shop.sh watch`, put the key in `ROOTTRACE_API_KEY`.
+- Sessions last 8 hours, and signing out ends them on the server. Every change needs the `X-CSRF-Token` value from `GET /auth/me`.

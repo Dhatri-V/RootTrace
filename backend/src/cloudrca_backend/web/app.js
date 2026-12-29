@@ -3,7 +3,7 @@
 
 const API = "/api/v1";
 const app = document.getElementById("app");
-const state = { incidents: null, artifactsByJob: new Map(), reviewByIncident: new Map(), analysis: null, poller: null, criticalIncident: null, acknowledgedIncidentIds: null, buzzerPlayed: false };
+const state = { incidents: null, artifactsByJob: new Map(), reviewByIncident: new Map(), analysis: null, poller: null, criticalIncident: null, acknowledgedIncidentIds: null, buzzerPlayed: false, person: null, csrf: null };
 const ACKNOWLEDGED_INCIDENTS_KEY = "cloudrca-acknowledged-incidents";
 
 const LAYERS = [
@@ -303,7 +303,8 @@ function reviewButtonsHtml(key, decision, targetLabel) {
 }
 
 async function api(path, options) {
-  const response = await fetch(`${API}${path}`, options);
+  const response = await fetch(`${API}${path}`, state.csrf ? { ...options, headers: { ...options?.headers, "X-CSRF-Token": state.csrf } } : options);
+  if (response.status === 401) { location.reload(); return new Promise(() => {}); }  // the session ended; reloading shows the sign-in page
   if (!response.ok) {
     let detail = `${response.status} ${response.statusText}`;
     try { detail = (await response.json()).detail || detail; } catch { /* keep the status line */ }
@@ -754,6 +755,7 @@ async function renderIncident(id) {
   const reviewerStorageKey = "roottrace-reviewer-name";
   let reviewerName = "";
   try { reviewerName = sessionStorage.getItem(reviewerStorageKey) || ""; } catch { /* session storage is optional */ }
+  if (state.person) reviewerName = state.person.login;  // the server records the signed-in account
   const alternatives = report?.alternative_hypotheses || [];
   let similarHtml = "";
   let rollback = null;
@@ -772,7 +774,7 @@ async function renderIncident(id) {
     return `<div class="stack">
         <div class="review-identity">
           <label for="reviewer-name">Reviewer name</label>
-          <input id="reviewer-name" type="text" maxlength="100" value="${esc(reviewerName)}" autocomplete="name" aria-describedby="review-save-error">
+          <input id="reviewer-name" type="text" maxlength="100" value="${esc(reviewerName)}"${state.person ? " readonly" : ""} autocomplete="name" aria-describedby="review-save-error">
           <div id="review-save-error" class="alert warn" role="alert"${reviewLoadError ? "" : ' hidden'}>${esc(reviewLoadError || "")}</div>
         </div>
         <div class="review-summary" id="review-summary" aria-live="polite">${esc(reviewSummaryText(review, alternatives.length))}</div>
@@ -1157,6 +1159,56 @@ function renderHow() {
     container("What is AI and what is code", `<div class="grid cols-2"><div><h3>Plain code</h3><ul class="plain"><li>Collecting logs and metrics</li><li>Normalizing and removing duplicates</li><li>Routing events to layers and grouping incidents</li><li>Anomaly rules and correlation scoring</li><li>Checking every AI answer against the evidence</li></ul></div><div><h3>AI agents</h3><ul class="plain"><li>Database agent (A1) and VM agent (A2)</li><li>Hypervisor agent (A3) when host data exists</li><li>Main RCA agent: root cause, cause-and-effect chain, fixes</li></ul></div></div>`);
 }
 
+// ---------- login (only when the server has it turned on) ----------
+const ROLES = [["pending", "No access"], ["viewer", "Viewer"], ["engineer", "Engineer"], ["admin", "Admin"]];
+async function renderTeam() {
+  app.innerHTML = loading();
+  const people = await api("/team/members");
+  app.innerHTML = pageHead([["RootTrace", "#/"], ["Team", "#/team"]], "Team", "New people get no access until you choose a role. Viewers can look. Engineers can also run analyses and approve.") +
+    `<div id="team-error" class="alert bad" role="alert" hidden></div><div class="table-wrap"><table><thead><tr><th>GitHub account</th><th>Name</th><th>Access</th></tr></thead><tbody>${people.map((person) =>
+      `<tr><td>${esc(person.login)}</td><td>${esc(person.name || "")}</td><td><select data-person="${esc(person.github_id)}" aria-label="${esc(`Access for ${person.login}`)}">${ROLES.map(([value, label]) =>
+        `<option value="${value}"${value === person.role ? " selected" : ""}>${label}</option>`).join("")}</select></td></tr>`).join("")}</tbody></table></div>`;
+  app.querySelectorAll("select[data-person]").forEach((select) => select.addEventListener("change", async () => {
+    const problem = document.getElementById("team-error");
+    problem.hidden = true;
+    try {
+      await api(`/team/members/${encodeURIComponent(select.dataset.person)}/role`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ role: select.value }) });
+    } catch (error) {
+      await renderTeam();
+      const shown = document.getElementById("team-error");
+      shown.textContent = `Not changed: ${error.message}`;
+      shown.hidden = false;
+    }
+  }));
+}
+function renderSignIn(message, button) {
+  document.querySelector(".mainnav").hidden = true;
+  app.innerHTML = pageHead([], "Sign in to RootTrace", esc(message), button);
+}
+async function openConsole() {
+  let login = null;
+  try {
+    const response = await fetch("/auth/me");
+    if (response.status === 401) return renderSignIn("Use your GitHub account to see the team's incidents.", '<a class="btn primary" href="/auth/github">Sign in with GitHub</a>');
+    if (response.ok) login = await response.json();
+  } catch { /* the pages show that the API is unreachable */ }
+  if (login?.login_required) {
+    state.person = login.user;
+    state.csrf = login.csrf_token;
+    const signOut = document.getElementById("sign-out");
+    signOut.hidden = false;
+    signOut.title = `Signed in as ${login.user.login}`;
+    signOut.addEventListener("click", async () => {
+      await fetch("/auth/logout", { method: "POST", headers: { "X-CSRF-Token": state.csrf } }).catch(() => {});
+      location.reload();
+    });
+    if (login.user.role === "pending") return renderSignIn(`You are signed in as ${login.user.login}. An admin has to let you in first.`, "");
+    document.getElementById("team-link").hidden = login.user.role !== "admin";
+  }
+  window.addEventListener("hashchange", route);
+  route();
+}
+
 // ---------- router ----------
 async function route() {
   clearInterval(state.poller);
@@ -1170,6 +1222,7 @@ async function route() {
     else if (section === "incidents") await renderIncidents();
     else if (section === "analyze") { renderAnalyze(); if (state.analysis?.job && ["queued", "running"].includes(state.analysis.job.status)) poll(); }
     else if (section === "how") renderHow();
+    else if (section === "team") await renderTeam();
     else await renderDashboard();
   } catch (error) {
     app.innerHTML = failure(error);
@@ -1226,6 +1279,5 @@ document.getElementById("theme-toggle").addEventListener("click", () => {
 prefersDark.addEventListener("change", drawToggle);
 drawToggle();
 
-window.addEventListener("hashchange", route);
 checkBackend();
-route();
+openConsole();

@@ -54,6 +54,7 @@ h3 { font-size: 16px; margin: 0 0 10px; }
 .topbar-status.up i { background: var(--ok); } .topbar-status.down i { background: var(--bad); }
 .theme-toggle { display: inline-flex; align-items: center; gap: 6px; background: none; border: 1px solid var(--line-strong); color: var(--text); border-radius: 6px; padding: 4px 9px; cursor: pointer; }
 .theme-toggle:hover { border-color: var(--link); color: var(--ink); }
+.theme-toggle[hidden], .mainnav[hidden] { display: none; }
 .theme-toggle svg { width: 14px; height: 14px; }
 
 /* Critical incident alert */
@@ -291,6 +292,7 @@ details.row-details > summary:hover { color: var(--ink); }
   .shell { grid-template-columns: 64px minmax(0, 1fr); }
   .logo span, .recent { display: none; } .mainnav a { justify-content: center; } .mainnav span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .rail-foot { flex-direction: column; padding: 0; } .topbar-status, .theme-toggle { font-size: 0; gap: 0; } .theme-toggle { padding: 8px; }
+  #team-link, #sign-out { font-size: 11px; padding: 4px; }
 }
 /* Phones: menu at the bottom, within reach of a thumb */
 @media (max-width: 760px) {
