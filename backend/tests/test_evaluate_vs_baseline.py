@@ -5,6 +5,7 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.error import HTTPError
 
 import pytest
 from cloudrca_backend.normalization import normalize_file
@@ -154,7 +155,7 @@ def test_gemini_baseline_sends_same_dataset_once_and_keeps_raw_response(monkeypa
         requests.append(request)
         body = json.loads(request.data)
         assert scenario.dataset.read_text(encoding="utf-8") in body["contents"][0]["parts"][0]["text"]
-        assert body["generationConfig"]["maxOutputTokens"] == 512
+        assert "maxOutputTokens" not in body["generationConfig"]  # a cap would cut off thinking models
         assert timeout == 7
         return Response()
 
@@ -169,20 +170,67 @@ def test_gemini_baseline_sends_same_dataset_once_and_keeps_raw_response(monkeypa
     assert result.raw_output == response_data
 
 
-def test_gemini_429_is_recorded_after_one_request_without_retry(monkeypatch: pytest.MonkeyPatch) -> None:
-    from urllib.error import HTTPError
-
+@pytest.mark.parametrize(("retry_after", "calls", "waits"), [({}, 3, [3, 6]), ({"Retry-After": "4"}, 3, [4, 4]), ({"Retry-After": "80656"}, 1, [])])
+def test_gemini_rate_limits_are_retried_like_roottrace_but_never_for_hours(
+    monkeypatch: pytest.MonkeyPatch, retry_after: dict[str, str], calls: int, waits: list[float],
+) -> None:
     attempts: list[int] = []
+    delays: list[float] = []
 
     def rate_limited(*_args: object, **_kwargs: object) -> None:
         attempts.append(1)
-        raise HTTPError("https://example.test", 429, "rate limited", {}, None)
+        raise HTTPError("https://example.test", 429, "rate limited", retry_after, None)  # type: ignore[arg-type]
 
     monkeypatch.setattr(evaluation, "urlopen", rate_limited)
-    result = evaluation.run_gemini_baseline(evaluation.load_scenarios()[0], "test-key", "gemini-test", 1)
-    assert len(attempts) == 1
-    assert result.status == "provider_failure"
-    assert result.failure == "Gemini API returned HTTP 429"
+    monkeypatch.setattr(evaluation.time, "sleep", delays.append)
+    result = evaluation.run_gemini_baseline(evaluation.load_scenarios()[0], "test-key", "gemini-test", 1, retry_backoff_seconds=3)
+    assert len(attempts) == calls and delays == waits
+    assert result.status == "provider_failure" and result.failure == "Gemini API returned HTTP 429"
+
+
+LIVE = {
+    "CLOUDRCA_GLM_BASE_URL": "https://generativelanguage.googleapis.com/v1beta/openai/", "CLOUDRCA_GLM_MODEL": "gemini-test",
+    "CLOUDRCA_QWEN_BASE_URL": "https://openrouter.ai/api/v1", "CLOUDRCA_QWEN_MODEL": "some/model:free",
+}
+
+
+def test_live_run_uses_the_real_setup_with_normal_retries_and_corrections(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[dict[str, str]] = []
+
+    def pipeline(_loader: object, values: dict[str, str]) -> Any:
+        seen.append(values)
+        raise RuntimeError("stop before any call")
+
+    monkeypatch.setattr(evaluation, "build_production_pipeline", pipeline)
+    scenario = evaluation.load_scenarios()[0]
+    evaluation.run_roottrace(scenario, {**LIVE, "CLOUDRCA_MAIN_RCA_MAX_REPAIR_ATTEMPTS": "3"}, live_model="gemini-test")
+    assert seen[0]["CLOUDRCA_MAIN_RCA_MAX_REPAIR_ATTEMPTS"] == "3" and seen[0]["CLOUDRCA_MAIN_RCA_FALLBACK"] == "off"
+    assert "CLOUDRCA_SPECIALIST_MAX_RETRIES" not in seen[0]  # the app's own default applies
+
+
+@pytest.mark.parametrize("change", [
+    {"CLOUDRCA_QWEN_MODEL": "some/paid-model"}, {"CLOUDRCA_QWEN_BASE_URL": "https://example.invalid/v1"},
+    {"CLOUDRCA_GLM_MODEL": "another-model"}, {"CLOUDRCA_GLM_BASE_URL": "https://example.invalid/v1"},
+])
+def test_live_run_blocks_paid_or_different_models(monkeypatch: pytest.MonkeyPatch, change: dict[str, str]) -> None:
+    monkeypatch.setattr(evaluation, "build_production_pipeline", lambda *_args: pytest.fail("a blocked provider was used"))
+    assert evaluation.run_roottrace(evaluation.load_scenarios()[0], {**LIVE, **change}, live_model="gemini-test").status == "blocked"
+
+
+def test_requests_needed_counts_corrections() -> None:
+    scenarios = evaluation.load_scenarios()
+    incidents = sum(map(evaluation.count_incidents, scenarios))
+    assert incidents >= len(scenarios)
+    assert evaluation.requests_needed(scenarios, {}) == incidents * 4 + 15
+    assert evaluation.requests_needed(scenarios, {"CLOUDRCA_MAIN_RCA_MAX_REPAIR_ATTEMPTS": "1"}) == incidents * 2 + 15
+
+
+def test_lab_and_aiops_logs_do_not_name_the_fault() -> None:
+    for scenario in evaluation.load_scenarios():
+        if scenario.scenario_id.startswith(("lab_", "aiops_")):
+            text = scenario.dataset.read_text(encoding="utf-8").lower()
+            for word in ("crash", "injected", "delay", "stress", "issue20", "fixture-case", "exhaustion", "failure\""):
+                assert word not in text, (scenario.scenario_id, word)
 
 
 def test_roottrace_extracts_top_one_report_from_local_pipeline(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -200,6 +248,18 @@ def test_roottrace_extracts_top_one_report_from_local_pipeline(monkeypatch: pyte
     assert diagnosis.component == scenario.expected_component
     assert diagnosis.model == "local-model"
     assert diagnosis.failure is None
+
+
+def test_the_most_confident_report_is_the_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    def report(component: str, score: float) -> dict[str, Any]:
+        return {"root_cause_layer": "application", "root_cause_component": {"component_id": component}, "confidence": {"score": score}}
+
+    usage = {"main_rca_usage": {"input_tokens": 10, "output_tokens": 2}}
+    kinds = evaluation.ArtifactKind
+    artifacts = [(kinds.REPORT, report("healthy", 0.2)), (kinds.REPORT, report("broken", 0.9)), (kinds.INCIDENT, usage), (kinds.INCIDENT, usage)]
+    monkeypatch.setattr(evaluation, "build_production_pipeline", lambda *_args: lambda __: type("Result", (), {"artifacts": artifacts})())
+    diagnosis = evaluation.run_roottrace(evaluation.load_scenarios()[0], {})
+    assert diagnosis.component == "broken" and (diagnosis.input_tokens, diagnosis.output_tokens) == (20, 4)
 
 
 def test_json_and_csv_exports_keep_all_provider_scenario_pairs(tmp_path: Path) -> None:

@@ -9,16 +9,20 @@ import json
 import os
 import re
 import time
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal, Sequence
+from typing import Any, Literal
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlparse
 from urllib.request import Request, urlopen
 
 from cloudrca_backend.api import ArtifactKind
-from cloudrca_backend.pipeline import build_production_pipeline
+from cloudrca_backend.incident_grouping import GroupingConfig, IncidentGrouper
+from cloudrca_backend.normalization import normalize_batch
+from cloudrca_backend.pipeline import DEFINITIVE_LAYERS, build_production_pipeline, load_dataset_records
+from cloudrca_backend.routing import load_routing_config, route_and_resolve
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SCENARIOS = ROOT / "evaluation" / "scenarios"
@@ -26,6 +30,10 @@ DEFAULT_ROUTING = ROOT / "config" / "routing" / "aiops2025.yaml"
 DEFAULT_MODEL = "gemini-3.8-flash"
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 SCENARIO_COUNT = 15
+RETRY_SETTINGS = (
+    "CLOUDRCA_MAIN_RCA_MAX_RETRIES", "CLOUDRCA_MAIN_RCA_MAX_REPAIR_ATTEMPTS",
+    "CLOUDRCA_SPECIALIST_MAX_RETRIES", "CLOUDRCA_SPECIALIST_MAX_REPAIR_ATTEMPTS",
+)
 MAX_ATTESTATION_AGE = timedelta(hours=12)
 ScenarioStatus = Literal["success", "provider_failure", "missing_response", "not_run", "blocked"]
 
@@ -143,32 +151,57 @@ def _safe_provider_url(value: str) -> str | None:
     return parsed._replace(netloc=host, query="", fragment="").geturl()
 
 
-def run_roottrace(
-    scenario: Scenario, environ: dict[str, str] | None = None, *, allow_gemini_remote: bool = False,
-) -> Diagnosis:
-    """Run locally by default; the approved Google Gemini endpoint may be remote after preflight."""
+def _endpoint_problem(values: dict[str, str], live_model: str | None = None) -> str | None:
+    """Why these provider settings may not be used, or None. Live runs allow Google's Gemini and free specialists only."""
+    main_url, specialist_url = values.get("CLOUDRCA_GLM_BASE_URL", ""), values.get("CLOUDRCA_QWEN_BASE_URL", "")
+    if live_model is None:
+        remote = any(url and not _local_url(url) for url in (main_url, specialist_url))
+        return "Remote provider endpoint blocked by local-only evaluation mode" if remote else None
+    if urlparse(main_url).hostname != "generativelanguage.googleapis.com" or values.get("CLOUDRCA_GLM_MODEL") != live_model:
+        return "RootTrace must use this Gemini model at Google's Generative Language API"
+    free = urlparse(specialist_url).hostname == "openrouter.ai" and values.get("CLOUDRCA_QWEN_MODEL", "").endswith(":free")
+    if specialist_url and not _local_url(specialist_url) and not free:
+        return "specialists must use a local model or an OpenRouter model that ends with :free"
+    return None
+
+
+def count_incidents(scenario: Scenario) -> int:
+    """How many incidents RootTrace splits this file into. Fixed rules only; no model is called."""
+    routing = load_routing_config(Path(os.environ.get("CLOUDRCA_ROUTING_CONFIG") or DEFAULT_ROUTING))
+    events = normalize_batch(load_dataset_records(scenario.dataset.name, scenario.dataset.read_bytes())).events
+    routed = tuple(route_and_resolve(event, routing) for event in events)
+    grouped = tuple(item for item in routed if item.routing.layer in DEFINITIVE_LAYERS)
+    return len(IncidentGrouper(GroupingConfig()).group(grouped).incidents) if grouped else 0
+
+
+def requests_needed(scenarios: Sequence[Scenario], environ: Mapping[str, str]) -> int:
+    """Gemini requests planned for one round: a report plus its corrections per incident, one baseline per scenario."""
+    per_report = 1 + int(environ.get("CLOUDRCA_MAIN_RCA_MAX_REPAIR_ATTEMPTS") or 3)
+    return sum(map(count_incidents, scenarios)) * per_report + len(scenarios)
+
+
+def _token_sum(usages: list[dict[str, Any]], name: str) -> int | None:
+    counts = [usage[name] for usage in usages if type(usage.get(name)) is int]
+    return sum(counts) if counts else None
+
+
+def _confidence(report: dict[str, Any]) -> float:
+    value = report.get("confidence")
+    score = value.get("score") if isinstance(value, dict) else None
+    return float(score) if isinstance(score, int | float) else 0.0
+
+
+def run_roottrace(scenario: Scenario, environ: dict[str, str] | None = None, *, live_model: str | None = None) -> Diagnosis:
+    """Run the pipeline with its normal retries and corrections. Remote models need ``live_model``, set after preflight."""
     started = time.perf_counter()
     values = dict(os.environ if environ is None else environ)
-    provider_urls = [values.get("CLOUDRCA_GLM_BASE_URL", ""), values.get("CLOUDRCA_QWEN_BASE_URL", "")]
-    remote_urls = [
-        (name, url) for name, url in zip(("CLOUDRCA_GLM_BASE_URL", "CLOUDRCA_QWEN_BASE_URL"), provider_urls)
-        if url and not _local_url(url)
-    ]
     model = values.get("CLOUDRCA_GLM_MODEL") or None
-    google_gemini = (
-        allow_gemini_remote
-        and values.get("CLOUDRCA_GLM_MODEL") == DEFAULT_MODEL
-        and urlparse(values.get("CLOUDRCA_GLM_BASE_URL", "")).hostname == "generativelanguage.googleapis.com"
-    )
-    if any(name == "CLOUDRCA_QWEN_BASE_URL" for name, _ in remote_urls) or (remote_urls and not google_gemini):
-        return _failure("blocked", "Remote provider endpoint blocked by local-only evaluation mode", started, model)
+    problem = _endpoint_problem(values, live_model)
+    if problem:
+        return _failure("blocked", problem, started, model)
     values.setdefault("CLOUDRCA_ROUTING_CONFIG", str(DEFAULT_ROUTING))
+    # Both sides must use the named model, so a quota error counts as a failure here instead of switching models.
     values["CLOUDRCA_MAIN_RCA_FALLBACK"] = "off"
-    values["CLOUDRCA_MAIN_RCA_MAX_RETRIES"] = "0"
-    values["CLOUDRCA_MAIN_RCA_MAX_REPAIR_ATTEMPTS"] = "0"
-    values["CLOUDRCA_SPECIALIST_MAX_RETRIES"] = "0"
-    values["CLOUDRCA_SPECIALIST_MAX_REPAIR_ATTEMPTS"] = "0"
-    values["CLOUDRCA_PIPELINE_MAX_INCIDENTS"] = "1"
 
     def loader(dataset_id: str) -> tuple[str, bytes] | None:
         if dataset_id == scenario.scenario_id:
@@ -187,14 +220,15 @@ def run_roottrace(
         status: ScenarioStatus = "provider_failure" if result.status.value == "failed" else "missing_response"
         return _failure(status, f"RootTrace: {reason}", started, model)
 
-    report = reports[0]
+    # One file can hold several incidents. The answer is the report RootTrace is most sure of, never the one that fits.
+    report = max(reports, key=_confidence)
     component = report.get("root_cause_component")
     component_id = component.get("component_id") if isinstance(component, dict) else None
     runtime_value = report.get("runtime")
     runtime: dict[str, Any] = runtime_value if isinstance(runtime_value, dict) else {}
     incidents = [payload for kind, payload in result.artifacts if kind is ArtifactKind.INCIDENT and isinstance(payload, dict)]
-    usage_value = incidents[0].get("main_rca_usage") if incidents else None
-    usage: dict[str, Any] = usage_value if isinstance(usage_value, dict) else {}
+    # Tokens for the whole file, over every incident that was analyzed.
+    usages = [usage for item in incidents if isinstance(usage := item.get("main_rca_usage"), dict)]
     return Diagnosis(
         status="success",
         layer=str(report["root_cause_layer"]) if report.get("root_cause_layer") is not None else None,
@@ -202,8 +236,8 @@ def run_roottrace(
         cause=str(report.get("probable_root_cause")) if report.get("probable_root_cause") is not None else None,
         model=str(runtime.get("model") or model) if runtime.get("model") or model else None,
         elapsed_seconds=time.perf_counter() - started,
-        input_tokens=usage.get("input_tokens") if type(usage.get("input_tokens")) is int else None,
-        output_tokens=usage.get("output_tokens") if type(usage.get("output_tokens")) is int else None,
+        input_tokens=_token_sum(usages, "input_tokens"),
+        output_tokens=_token_sum(usages, "output_tokens"),
         raw_output=report,
     )
 
@@ -253,6 +287,11 @@ BASELINE_PROMPTS: dict[str, str] = {
 }
 
 
+# A used-up daily quota can ask for a wait of many hours; report that failure instead of hanging.
+MAX_RATE_LIMIT_WAIT_SECONDS = 60.0
+RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+
+
 def run_gemini_baseline(
     scenario: Scenario,
     api_key: str | None,
@@ -260,8 +299,10 @@ def run_gemini_baseline(
     timeout: float,
     *,
     prompt_version: str = "v1",
+    retries: int = 2,
+    retry_backoff_seconds: float = 15.0,
 ) -> Diagnosis:
-    """Make one Gemini request only; retries and fallback are intentionally unavailable."""
+    """Ask Gemini once per scenario. Only provider errors are retried, as they are for RootTrace."""
     started = time.perf_counter()
     if not api_key:
         return _failure("not_run", "GEMINI_API_KEY is not configured", started, model)
@@ -271,23 +312,32 @@ def run_gemini_baseline(
         GEMINI_URL.format(model=quote(model, safe="")),
         data=json.dumps({
             "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"responseMimeType": "application/json", "maxOutputTokens": 512},
+            "generationConfig": {"responseMimeType": "application/json"},
         }).encode("utf-8"),
         headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
         method="POST",
     )
-    try:
-        with urlopen(request, timeout=timeout) as response:
-            payload = json.loads(response.read())
-        layer, component, cause, input_tokens, output_tokens = _parse_gemini_response(payload)
-    except HTTPError as error:
-        return _failure("provider_failure", f"Gemini API returned HTTP {error.code}", started, model)
-    except (URLError, TimeoutError, OSError):
-        return _failure("provider_failure", "Gemini API request failed or timed out", started, model)
-    except MissingResponseError as error:
-        return _failure("missing_response", str(error), started, model)
-    except (json.JSONDecodeError, ValueError) as error:
-        return _failure("provider_failure", str(error), started, model)
+    for attempt in range(retries + 1):
+        try:
+            with urlopen(request, timeout=timeout) as response:
+                payload = json.loads(response.read())
+            layer, component, cause, input_tokens, output_tokens = _parse_gemini_response(payload)
+            break
+        except HTTPError as error:
+            delay = retry_backoff_seconds * (2**attempt)
+            try:
+                delay = float((error.headers.get("Retry-After") if error.headers else None) or delay)
+            except ValueError:
+                pass  # a date instead of seconds: keep the normal wait
+            if error.code not in RETRYABLE_STATUS or attempt == retries or delay > MAX_RATE_LIMIT_WAIT_SECONDS:
+                return _failure("provider_failure", f"Gemini API returned HTTP {error.code}", started, model)
+            time.sleep(max(0.0, delay))
+        except (URLError, TimeoutError, OSError):
+            return _failure("provider_failure", "Gemini API request failed or timed out", started, model)
+        except MissingResponseError as error:
+            return _failure("missing_response", str(error), started, model)
+        except (json.JSONDecodeError, ValueError) as error:
+            return _failure("provider_failure", str(error), started, model)
     return Diagnosis(
         "success", layer, component, cause, str(payload.get("modelVersion") or model), time.perf_counter() - started,
         input_tokens, output_tokens, raw_output=payload,
@@ -394,30 +444,28 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--manifest-only", action="store_true", help="validate scenarios/config without running RootTrace or Gemini")
     args = parser.parse_args(argv)
     scenarios = load_scenarios(args.scenarios_dir)
+    needed = requests_needed(scenarios, os.environ)
     if args.preflight:
         try:
-            preflight_attestation = validate_free_tier_attestation(args.free_tier_attestation, args.model, len(scenarios) * 2)
+            preflight_attestation = validate_free_tier_attestation(args.free_tier_attestation, args.model, needed)
         except ValueError as error:
             print(f"BLOCKED: {error}")
-            print(f"Required free-tier requests for one round: {len(scenarios) * 2}; Gemini requests made: 0")
+            print(f"Required free-tier requests for one round: {needed}; Gemini requests made: 0")
             return 2
         print(f"Free-tier preflight passed for {preflight_attestation['model']}; estimated billable cost: USD 0.00")
-        print(f"Attested free requests remaining: {preflight_attestation['requests_remaining']}; required this round: {len(scenarios) * 2}")
+        print(f"Attested free requests remaining: {preflight_attestation['requests_remaining']}; required this round: {needed}")
         return 0
     attestation: dict[str, Any] | None
     if args.live_gemini:
         try:
-            attestation = validate_free_tier_attestation(args.free_tier_attestation, args.model, len(scenarios) * 2)
+            attestation = validate_free_tier_attestation(args.free_tier_attestation, args.model, needed)
         except ValueError as error:
             parser.error(f"Gemini preflight blocked live calls: {error}")
         if os.environ.get("CLOUDRCA_GLM_API_KEY_ENV", "GEMINI_API_KEY") != "GEMINI_API_KEY" or not os.environ.get("GEMINI_API_KEY"):
             parser.error("Gemini preflight blocked live calls: RootTrace and baseline must use the configured GEMINI_API_KEY")
-        glmbase = os.environ.get("CLOUDRCA_GLM_BASE_URL", "")
-        if urlparse(glmbase).hostname != "generativelanguage.googleapis.com" or os.environ.get("CLOUDRCA_GLM_MODEL") != args.model:
-            parser.error("Gemini preflight blocked live calls: RootTrace must use this Gemini model at Google's Generative Language API")
-        qwenbase = os.environ.get("CLOUDRCA_QWEN_BASE_URL", "")
-        if qwenbase and not _local_url(qwenbase):
-            parser.error("Gemini preflight blocked live calls: Qwen must use a local endpoint")
+        problem = _endpoint_problem(dict(os.environ), args.model)
+        if problem:
+            parser.error(f"Gemini preflight blocked live calls: {problem}")
     else:
         attestation = None
 
@@ -425,7 +473,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.manifest_only:
         roottrace_results = [Diagnosis("not_run", model=os.environ.get("CLOUDRCA_GLM_MODEL") or None, failure="manifest-only mode") for _ in scenarios]
     else:
-        roottrace_results = [run_roottrace(scenario, allow_gemini_remote=args.live_gemini) for scenario in scenarios]
+        roottrace_results = [run_roottrace(scenario, live_model=args.model if args.live_gemini else None) for scenario in scenarios]
     if args.live_gemini:
         gemini_results = [
             run_gemini_baseline(scenario, os.environ.get("GEMINI_API_KEY"), args.model, args.timeout,
@@ -441,7 +489,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "run": {"label": args.label, "started_at_utc": started.isoformat(), "finished_at_utc": finished.isoformat(),
                 "scenario_count": len(scenarios), "live_gemini": args.live_gemini, "baseline_prompt_version": args.baseline_prompt_version,
                 "attestation": attestation, "evaluator_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-                "gemini_call_plan_max": len(scenarios) * 2, "gemini_retries": 0, "gemini_fallback_calls": 0},
+                "gemini_requests_planned": needed},
         "configuration": {
             "roottrace_model_configured": roottrace_model or None,
             "roottrace_provider_profile": os.environ.get("CLOUDRCA_GLM_PROVIDER_PROFILE") or None,
@@ -450,8 +498,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             "qwen_provider_profile": os.environ.get("CLOUDRCA_QWEN_PROVIDER_PROFILE") or None,
             "qwen_provider_base_url": _safe_provider_url(os.environ.get("CLOUDRCA_QWEN_BASE_URL", "")),
             "routing_config": os.environ.get("CLOUDRCA_ROUTING_CONFIG") or str(DEFAULT_ROUTING),
-            "main_rca_max_retries": 0, "main_rca_max_repair_attempts": 0, "fallback": "off", "max_incidents_per_scenario": 1,
-            "specialist_max_retries": 0, "specialist_max_repair_attempts": 0,
+            "fallback": "off",
+            "retries_and_corrections": {name: os.environ.get(name) or "default" for name in RETRY_SETTINGS},
             "api_key_values_included": False,
         },
         "scenarios": [asdict(scenario) | {"dataset": scenario.dataset.name} for scenario in scenarios],
