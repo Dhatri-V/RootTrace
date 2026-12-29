@@ -24,11 +24,11 @@ flowchart LR
 | 5. Deploy | GitHub Actions, Terraform, AWS | [shop.yml](../.github/workflows/shop.yml), [an automatic deployment](https://github.com/Dhatri-V/RootTrace/actions/runs/52359730812) | Done |
 | 6. Monitor | CloudWatch logs and alarm | [#76](https://github.com/Dhatri-V/RootTrace/pull/76) | Done |
 | 7a. Find the cause | RootTrace agents and evidence checks | [#77](https://github.com/Dhatri-V/RootTrace/pull/77), [#78](https://github.com/Dhatri-V/RootTrace/pull/78) | Done |
-| 7b. Find the commit | Fixed matching rules | [#80](https://github.com/Dhatri-V/RootTrace/pull/80) | Merged and tested; not yet run on a live AWS failure |
+| 7b. Find the commit | Fixed matching rules | [#80](https://github.com/Dhatri-V/RootTrace/pull/80) | Done, see [the full demo](#the-full-loop-on-29-december-2026) |
 | 7c. Roll back after approval | RootTrace and the shop's deploy tool | [#79](https://github.com/Dhatri-V/RootTrace/pull/79), [the demo on AWS](#one-failure-from-start-to-finish) | Done |
-| 7d. Open a fix pull request | GitHub | [#88](https://github.com/Dhatri-V/RootTrace/pull/88) | Built and tested with a stand-in for GitHub; not yet run for real |
+| 7d. Open a fix pull request | GitHub | [#88](https://github.com/Dhatri-V/RootTrace/pull/88) | Done, see [the full demo](#the-full-loop-on-29-december-2026) |
 | 8a. Incident history | OLAP tables | [#87](https://github.com/Dhatri-V/RootTrace/pull/87) | Done |
-| 8b. Measure accuracy | Evaluation scenarios | [First real results](../evaluation/README.md#results), including the mistakes ([#34](https://github.com/Dhatri-V/RootTrace/issues/34)) | In progress |
+| 8b. Measure accuracy | Evaluation scenarios | [Two real rounds](../evaluation/README.md#results), including the mistakes | Done |
 
 ## 1. Plan
 
@@ -71,7 +71,7 @@ The shop sends its logs to CloudWatch. An alarm fires when three orders fail wit
 
 ## 8. Learn
 
-The incident history shows which fix worked for which error. The evaluation compares RootTrace with one plain Gemini request. **The first round does not show that RootTrace is more accurate**; it showed a mistake, which was then fixed (#90). See the [results](../evaluation/README.md#results).
+The incident history shows which fix worked for which error. The evaluation compares RootTrace with one plain Gemini request. **The two rounds do not show that RootTrace is more accurate**. The first showed a mistake, which was fixed before the second (#90). See the [results](../evaluation/README.md#results).
 
 ## One failure from start to finish
 
@@ -94,6 +94,24 @@ The incident history shows which fix worked for which error. The evaluation comp
 | 21:36:21 | Recovered: three test orders failed before the rollback, and three were saved after it |
 
 The approval was given by an AI assistant for the team, and is recorded that way. The bad commit was then [undone in `main`](https://github.com/Dhatri-V/RootTrace/pull/83) by hand, because step 6 was not built then. This is one successful run, not a measure of accuracy.
+
+### The full loop on 29 December 2026
+
+All six steps ran on AWS and GitHub with the real AI:
+
+| Time (UTC) | What happened |
+| --- | --- |
+| 04:30:59 | [The same deliberate fault](https://github.com/Dhatri-V/RootTrace/pull/95) is merged |
+| 04:31:45 | GitHub has deployed it, and orders start to fail |
+| 04:32:23 | The CloudWatch alarm fires, and RootTrace starts by itself |
+| 04:33:36 | The report is ready 50 seconds after the analysis starts. It names the missing column in the orders service, and the exact commit with its changed lines |
+| 04:39:25 | The rollback is approved, after all four safety checks passed |
+| 04:39:47 | Recovered: three test orders failed before the rollback, and three were saved after it |
+| 04:39:55 | RootTrace is told to open [the fix pull request](https://github.com/Dhatri-V/RootTrace/pull/96) |
+| 04:42:25 | The fix is merged after its checks passed |
+| 04:43:14 | GitHub has deployed the fix, and three more test orders are saved |
+
+The recovery time includes almost six minutes in which the finished report waited for the approval. An AI assistant gave the approvals and merged the fix for the team, with their go-ahead. The fault was known in advance, so this shows that the loop works, not how accurate it is.
 
 ## Horizontal scaling
 
