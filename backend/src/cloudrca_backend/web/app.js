@@ -731,7 +731,18 @@ function rollbackHtml(rollback) {
     ? `<div><button type="button" class="btn primary" data-rollback="${esc(change.version)}">${step === "blocked" ? "Approve and try again" : `Approve and undo ${esc(change.version)}`}</button></div>`
     : "";
   return `<div class="root"><h3>Roll back the bad deployment</h3><div class="stack">${banner}${running}${facts}${checks ? `<ul class="plain">${checks}</ul>` : ""}${button}<div id="rollback-error" class="alert warn" role="alert" hidden></div></div></div>`;
-}async function renderIncident(id) {
+}function fixHtml(fix) {
+  if (!fix || ["off", "waiting"].includes(fix.state)) return "";
+  const { state: step, detail = {} } = fix;
+  const link = String(detail.url || "").startsWith("https://github.com/") ? detail.url : "";
+  const body = step === "opened"
+    ? `<div class="alert ok">${ICON.ok}<div><b>${link ? `<a href="${esc(link)}" target="_blank" rel="noopener">Pull request #${esc(detail.number)}</a>` : "Pull request opened"}</b>${esc(detail.message || "")}</div></div><span class="muted">Approved by ${esc(fix.approved_by)}. RootTrace never merges it.</span>`
+    : step === "running" ? `<div class="alert info">${ICON.info}<div><b>Opening the pull request</b>This takes a few seconds.</div></div>`
+    : `${step === "failed" ? `<div class="alert bad">${ICON.bad}<div><b>Not opened</b>${esc(detail.message || "")}</div></div>` : ""}<div>The shop works again, but the bad change is still in the code. This opens a pull request that takes it out. The cause and its log lines will be visible on GitHub.</div>
+      <div><button type="button" class="btn primary" data-fix>${step === "failed" ? "Try again" : "Approve and open the fix pull request"}</button></div>`;
+  return `<div class="root"><h3>Fix it in the code</h3><div class="stack">${body}<div id="fix-error" class="alert warn" role="alert" hidden></div></div></div>`;
+}
+async function renderIncident(id) {
   const incidentRenderGeneration = (state.incidentRenderGeneration = (state.incidentRenderGeneration || 0) + 1);
   app.innerHTML = pageHead([["RootTrace", "#/"], ["Incidents", "#/incidents"], ["Incident"]], "Incident") + loading();
   const example = id === "example" ? await loadExample() : null;
@@ -775,7 +786,7 @@ function rollbackHtml(rollback) {
   if (state.person) reviewerName = state.person.login;  // the server records the signed-in account
   const alternatives = report?.alternative_hypotheses || [];
   let similarHtml = "";
-  let rollback = null;
+  let rollback = null, fix = null;
   const renderCausePanel = () => {
     if (!report) {
       return `<div class="alert info">${ICON.info}<div><b>No root cause report for this incident.</b>${esc(tidy(p.uncertainty || "The analysis did not produce a report."))}</div></div>`;
@@ -803,6 +814,7 @@ function rollbackHtml(rollback) {
           ${reviewHistoryHtml("root")}
         </div>
         <div id="rollback" aria-live="polite">${rollbackHtml(rollback)}</div>
+        <div id="fix" aria-live="polite">${fixHtml(fix)}</div>
         ${renderFixes()}
         ${similarHtml}
         <div class="grid cols-2"><div><h3>How it happened</h3><ol class="chain">${(report.causal_chain || []).map((e) => `<li>${esc(tidy(e.summary))}</li>`).join("")}</ol></div>
@@ -919,12 +931,21 @@ function rollbackHtml(rollback) {
       <aside class="cause" id="panel" aria-label="Root cause and fixes">${panels.cause()}</aside></div>`;
   const dataPanel = document.getElementById("data-panel");
   const rollbackPath = `/incidents/${encodeURIComponent(incident.artifact_id)}/rollback`;
+  const fixPath = `/incidents/${encodeURIComponent(incident.artifact_id)}/fix-pull-request`;
+  const refreshFix = async (next) => {
+    fix = await next;
+    if (state.incidentRenderGeneration !== incidentRenderGeneration || !dataPanel.isConnected) return;
+    const box = document.getElementById("fix");
+    if (box) box.innerHTML = fixHtml(fix);
+    if (fix.state === "running") setTimeout(() => refreshFix(api(fixPath).catch(() => fix)), 3000);
+  };
   const refreshRollback = async (next) => {
     rollback = await next;
     // The user may have opened another incident while this was loading.
     if (state.incidentRenderGeneration !== incidentRenderGeneration || !dataPanel.isConnected) return;
     const box = document.getElementById("rollback");
     if (box) box.innerHTML = rollbackHtml(rollback);
+    if (rollback.state === "recovered" && !fix) refreshFix(api(fixPath)).catch(() => { /* the rollback result still shows */ });
     if (["running", "unknown"].includes(rollback.state)) setTimeout(() => refreshRollback(api(rollbackPath).catch(() => rollback)), 3000);
   };
   if (!example && report) {
@@ -954,19 +975,21 @@ function rollbackHtml(rollback) {
   });
   const panel = document.getElementById("panel");
   panel.addEventListener("click", async (event) => {
-    const button = event.target.closest("[data-rollback]");
+    const button = event.target.closest("[data-rollback], [data-fix]");
     if (!button) return;
+    const fixing = "fix" in button.dataset;
     const input = panel.querySelector("#reviewer-name");
-    const problem = panel.querySelector("#rollback-error");
+    const problem = panel.querySelector(fixing ? "#fix-error" : "#rollback-error");
     const name = input.value.trim();
     if (!name) { problem.textContent = "Enter your name in the Reviewer name box above to approve."; problem.hidden = false; input.focus(); return; }
     button.disabled = true;
     reviewerName = name;
     try { sessionStorage.setItem(reviewerStorageKey, reviewerName); } catch { /* optional */ }
     try {
-      await refreshRollback(api(rollbackPath, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approver_name: name, version: button.dataset.rollback }) }));
+      if (fixing) await refreshFix(api(fixPath, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approver_name: name }) }));
+      else await refreshRollback(api(rollbackPath, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approver_name: name, version: button.dataset.rollback }) }));
     } catch (error) {
-      problem.textContent = `Could not start the rollback: ${error instanceof Error ? error.message : error}`;
+      problem.textContent = `Could not ${fixing ? "open the pull request" : "start the rollback"}: ${error instanceof Error ? error.message : error}`;
       problem.hidden = false;
       button.disabled = false;
     }

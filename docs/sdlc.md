@@ -26,7 +26,7 @@ flowchart LR
 | 7a. Find the cause | RootTrace agents and evidence checks | [#77](https://github.com/Dhatri-V/RootTrace/pull/77), [#78](https://github.com/Dhatri-V/RootTrace/pull/78) | Done |
 | 7b. Find the commit | Fixed matching rules | [#80](https://github.com/Dhatri-V/RootTrace/pull/80) | In progress |
 | 7c. Roll back after approval | RootTrace and the shop's deploy tool | [#79](https://github.com/Dhatri-V/RootTrace/pull/79) | In progress |
-| 7d. Open a fix pull request | GitHub | [#40](https://github.com/Dhatri-V/RootTrace/issues/40) | Planned |
+| 7d. Open a fix pull request | GitHub | [#40](https://github.com/Dhatri-V/RootTrace/issues/40) | Built and tested with a stand-in for GitHub; not yet run for real |
 | 8a. Incident history | OLAP tables | [#69](https://github.com/Dhatri-V/RootTrace/issues/69) | Planned |
 | 8b. Measure accuracy | Evaluation scenarios | [Scenarios](../evaluation/README.md) are ready, results are not ([#34](https://github.com/Dhatri-V/RootTrace/issues/34)) | In progress |
 
@@ -80,7 +80,7 @@ The incident history will show which fix worked for which error. The evaluation 
 3. RootTrace collects the logs and reports the cause with evidence.
 4. It names the suspected commit and shows the changed lines (#80, in progress).
 5. An engineer approves the rollback. Test orders go from failed to saved (#79, in progress).
-6. RootTrace opens a fix pull request, which goes back to step 1 as a good commit (#40, planned).
+6. RootTrace opens a fix pull request, which goes back to step 1 as a good commit (#40). An engineer approves opening it, and an engineer merges it.
 
 Steps 2 and 3 were run on AWS by stopping a service. Steps 1 and 5 were run together on a laptop with a real bad commit and a scripted AI answer. The whole chain has not been run in one go yet.
 

@@ -32,6 +32,17 @@ RootTrace places three test orders before and three after. The result is `recove
 
 Without the login below, anyone who can reach the API can approve. Then keep it on your own machine or a trusted network.
 
+## Fix pull request
+
+Off unless `CLOUDRCA_FIX_REPOSITORY` and `CLOUDRCA_FIX_GITHUB_TOKEN` are both set; `.env.example` explains the token.
+
+- `GET /api/v1/incidents/{incident_id}/fix-pull-request` returns the state. It never calls GitHub.
+- `POST /api/v1/incidents/{incident_id}/fix-pull-request` with `{"approver_name": "Asha"}` opens the pull request.
+
+The server allows it only after an approved rollback ended as `recovered`. GitHub builds a revert of the pull request that brought in the bad commit. Each bad commit gets one pull request, even with several clicks or incidents. If a failed attempt is tried again, an existing one is reused. RootTrace never merges it.
+
+The root cause, the cited log lines and the test order results become visible to everyone who can see the repository. Known secrets are hidden first. If one deployment carried several merged pull requests, only the last is reverted, so the reviewer must check that.
+
 ## Optional GitHub login
 
 Off until `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` are set; `.env.example` lists all five settings. With an incomplete setup the server refuses to start.
