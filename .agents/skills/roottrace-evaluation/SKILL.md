@@ -19,7 +19,7 @@ Use this skill when changing `scripts/evaluate_vs_baseline.py`, `evaluation/scen
 
 - Never call Gemini until Dhatri explicitly approves the run and its quota. A lack of a budget means no live API calls.
 - Before a live run, verify the configured account's actual free-tier eligibility, remaining quota, model availability, and that billing is disabled. Do not infer account eligibility from public documentation.
-- Add a preflight that fails closed unless free-tier status is positively attested. Never activate billing, use paid resources, retry, or fall back to another provider.
+- Add a preflight that fails closed unless free-tier status is positively attested. Never activate billing, use paid resources, or fall back to another provider. Retry only provider errors, at most twice, and the same way for both systems.
 - Do not print or commit keys, tokens, or secret environment values. Redact sensitive provider error detail.
 - If quota or provider status cannot be verified, leave Gemini as `not_run` and state the blocker in the report.
 
