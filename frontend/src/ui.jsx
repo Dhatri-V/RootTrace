@@ -69,16 +69,21 @@ export function Card({ title, note, legend, columns, rows, className = "", actio
   );
 }
 
-export function Tile({ label, value, detail, meter, tone = "" }) {
+/** One number. `spark` draws one small column per incident: { key, value from 0 to 1, tone }. */
+export function Tile({ label, value, detail, spark, tone = "" }) {
   return (
     <div className="tile">
       <span>{label}</span>
-      <strong>{value}</strong>
-      {meter !== undefined && meter !== null && (
-        <div className={`meter ${tone}`}>
-          <i style={{ width: `${meter * 100}%` }} />
-        </div>
-      )}
+      <div>
+        <strong className={tone}>{value}</strong>
+        {spark?.length > 1 && (
+          <span className="spark" aria-hidden="true">
+            {spark.slice(-24).map((bar) => (
+              <i key={bar.key} className={bar.tone} style={{ height: `${Math.max(10, bar.value * 100)}%` }} />
+            ))}
+          </span>
+        )}
+      </div>
       {detail && <small>{detail}</small>}
     </div>
   );

@@ -16,24 +16,34 @@ export default function Analyze({ run, setRun, onFinished }) {
 
   useEffect(() => {
     if (!working(job)) return undefined;
-    const timer = setInterval(async () => {
+    let stopped = false;
+    let timer;
+    const check = async () => {
       setNow(Date.now());
       try {
         const next = await api(`/analysis-jobs/${job.job_id}`);
         let incident = null;
+        if (stopped) return;
         if (!working(next)) {
           const found = (await api(`/analysis-jobs/${job.job_id}/artifacts`)).filter((a) => a.kind === "incident");
           incident =
             (found.find((a) => a.payload.analysis_outcome === "rca_reported") || found[0])?.artifact_id || null;
           onFinished();
         }
+        if (stopped) return;
         setError("");
         setRun((old) => (old?.job?.job_id === next.job_id ? { ...old, job: next, incident } : old));
       } catch (problem) {
+        if (stopped) return;
         setError(problem.message);
+        timer = setTimeout(check, 2000);
       }
-    }, 2000);
-    return () => clearInterval(timer);
+    };
+    timer = setTimeout(check, 2000); // a new answer changes `job`, which starts the next wait
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
   }, [job, onFinished, setRun]);
 
   const attempt = async (action) => {
@@ -169,13 +179,14 @@ export default function Analyze({ run, setRun, onFinished }) {
                 Try again
               </button>
             )}
-            {job?.status === "completed" && (
+            {["completed", "partial"].includes(job?.status) && (
               <a className="button primary" href={run.incident ? `#/incidents/${run.incident}` : "#/history"}>
                 Open the result
               </a>
             )}
+            {job?.status === "partial" && <Status tone="warn">Some incidents could not be analyzed</Status>}
             {!working(job) && (
-              <button type="button" className="quiet" onClick={() => setRun(null)}>
+              <button type="button" className="quiet" disabled={busy} onClick={() => setRun(null)}>
                 Use another file
               </button>
             )}

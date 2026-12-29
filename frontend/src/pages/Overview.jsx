@@ -2,7 +2,7 @@ import { useState } from "react";
 import { api, useLoad } from "../api.js";
 import { Bars, clock, Columns, day, Legend } from "../charts.jsx";
 import { countBy, duration, headline, layerName, stages, totals, within } from "../model.js";
-import Trace from "../Trace.jsx";
+import { IncidentTrace, ServiceMap } from "../Story.jsx";
 import { Card, Empty, Failure, Loading, percent, plural, Status, Tile } from "../ui.jsx";
 
 const PERIODS = [
@@ -17,6 +17,7 @@ const open = (id) => {
 export function outcome(row) {
   if (row.recovered) return ["good", "Recovered"];
   if (row.recovered === false) return ["bad", "Not recovered"];
+  if (row.healthy) return ["good", "No problem found"];
   return row.explained ? ["warn", "Cause found"] : ["bad", "Not explained"];
 }
 
@@ -29,7 +30,7 @@ export function IncidentTable({ rows }) {
             <th>Incident</th>
             <th>Service</th>
             <th>Result</th>
-            <th>Confidence</th>
+            <th className="num">Confidence</th>
             <th className="num">Analysis</th>
             <th className="num">Recovery</th>
             <th className="num">When</th>
@@ -52,14 +53,7 @@ export function IncidentTable({ rows }) {
                 <td>
                   <Status tone={tone}>{text}</Status>
                 </td>
-                <td>
-                  <span className="inline-meter">
-                    <span className="meter">
-                      <i style={{ width: `${(row.confidence || 0) * 100}%` }} />
-                    </span>
-                    {percent(row.confidence)}
-                  </span>
-                </td>
+                <td className="num">{percent(row.confidence)}</td>
                 <td className="num">{duration(row.analysisMs)}</td>
                 <td className="num">{duration(row.recoveryMs)}</td>
                 <td className="num">
@@ -87,37 +81,44 @@ function Latest({ rows, artifacts }) {
   const story = useLoad(async () => {
     // The page still helps when the shop or one of these answers is not available.
     const quiet = (path) => api(path).catch(() => null);
-    const [job, rollback, fix] = await Promise.all([
+    const [job, saved, rollback, fix] = await Promise.all([
       quiet(`/analysis-jobs/${incident.job_id}`),
+      quiet(`/analysis-jobs/${incident.job_id}/artifacts`),
       quiet(`/incidents/${row.id}/rollback`),
       quiet(`/incidents/${row.id}/fix-pull-request`),
     ]);
-    return { job, rollback, fix };
+    const own = new Set(incident.payload.event_ids || []);
+    const events = (saved || []).filter((a) => a.kind === "event" && own.has(a.payload.event_id)).map((a) => a.payload);
+    return { job, rollback, fix, events };
   }, row.id);
   const [tone, text] = outcome(row);
   return (
-    <section className={`card latest ${tone}`}>
-      <header>
+    <>
+      <section className={`banner ${tone}`}>
+        <Status tone={tone}>{text}</Status>
         <div>
-          <p className="over">
-            <Status tone={tone}>{text}</Status>
-            {row.at !== null && `${day(row.at)}, ${clock(row.at)}`}
-            {row.related > 0 && ` · ${plural(row.related, "more incident")} from the same commit`}
-          </p>
           <h2>{row.title}</h2>
+          <p>
+            {row.service || "No service found"}
+            {row.at !== null && `, ${day(row.at)} ${clock(row.at)}`}
+            {row.related > 0 && `, ${plural(row.related, "more incident")} from the same commit`}
+          </p>
         </div>
         <a className="button" href={`#/incidents/${row.id}`}>
           Open incident
         </a>
-      </header>
+      </section>
       {story.data ? (
-        <Trace steps={stages({ incident: incident.payload, events: [], ...story.data })} />
-      ) : (
-        <div className="trace-wait">
-          <Loading />
+        <div className="grid story">
+          <ServiceMap incident={incident.payload} events={story.data.events} />
+          <IncidentTrace steps={stages({ incident: incident.payload, ...story.data })} />
         </div>
+      ) : (
+        <section className="card">
+          <Loading />
+        </section>
       )}
-    </section>
+    </>
   );
 }
 
@@ -125,9 +126,11 @@ export default function Overview({ data }) {
   const [days, setDays] = useState(7);
   if (data.error && !data.data) return <Failure error={data.error} retry={data.refresh} />;
   if (!data.data) return <Loading />;
-  const { rows: every, artifacts, loadedAt } = data.data;
+  const { rows: every, artifacts, history, loadedAt } = data.data;
   const rows = within(every, days, loadedAt);
-  const sum = totals(rows);
+  const sum = totals(rows, days ? null : history?.fixes);
+  const spark = (value) =>
+    [...rows].reverse().map((r) => ({ key: r.id, value: value(r), tone: r.explained ? "" : "bad" }));
   const timed = rows.filter((r) => r.analysisMs !== null).reverse();
   const typical = sum.analysisMs;
   const services = countBy(
@@ -164,29 +167,48 @@ export default function Overview({ data }) {
       ) : (
         <>
           <div className="tiles">
-            <Tile label="Incidents" value={sum.incidents} detail={`${sum.records.toLocaleString()} log records read`} />
+            <Tile
+              label="Incidents"
+              value={sum.incidents}
+              detail={`${sum.records.toLocaleString()} log records read`}
+              spark={spark((r) => r.records / Math.max(...rows.map((x) => x.records)))}
+            />
             <Tile
               label="Cause found"
               value={percent(sum.explained / sum.incidents)}
               detail={`${sum.explained} of ${sum.incidents}`}
-              meter={sum.explained / sum.incidents}
+              spark={spark((r) => (r.explained ? 1 : 0.4))}
             />
-            <Tile label="Typical analysis time" value={duration(sum.analysisMs)} detail="Median, cause found" />
+            <Tile
+              label="Typical analysis time"
+              value={duration(sum.analysisMs)}
+              detail="Median, cause found"
+              spark={spark((r) => (r.analysisMs || 0) / Math.max(...rows.map((x) => x.analysisMs || 1)))}
+            />
             <Tile
               label="Average confidence"
               value={percent(sum.confidence)}
               detail="As scored by the AI"
-              meter={sum.confidence}
+              spark={spark((r) => r.confidence || 0)}
             />
             <Tile
               label="Rollbacks that worked"
               value={sum.tried ? `${sum.recovered} of ${sum.tried}` : "—"}
               detail={sum.tried ? "Proved with test orders" : "None tried"}
-              meter={sum.tried ? sum.recovered / sum.tried : null}
-              tone="good"
+              tone={sum.tried && sum.recovered === sum.tried ? "good" : ""}
             />
           </div>
           <Latest rows={rows} artifacts={artifacts} />
+          <Card
+            title="Recent incidents"
+            action={
+              <a className="quiet" href="#/history">
+                See all
+              </a>
+            }
+          >
+            <IncidentTable rows={rows.slice(0, 6)} />
+          </Card>
           <div className="grid two-one overview-charts">
             <Card
               title="Analysis time"
@@ -251,16 +273,6 @@ export default function Overview({ data }) {
               )}
             </Card>
           </div>
-          <Card
-            title="Recent incidents"
-            action={
-              <a className="quiet" href="#/history">
-                See all
-              </a>
-            }
-          >
-            <IncidentTable rows={rows.slice(0, 6)} />
-          </Card>
         </>
       )}
     </>

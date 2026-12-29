@@ -36,19 +36,22 @@ export async function allIncidents() {
   }
 }
 
-/** Loads once per key. An answer that arrives after the key changed is dropped. */
+/** Loads once per key. An answer is dropped when the key changed or a newer load began. */
 export function useLoad(load, key) {
   const [state, setState] = useState({ key, data: null, error: null });
   const loader = useRef(load);
+  const newest = useRef(0);
   useEffect(() => {
     loader.current = load;
   });
   const refresh = useCallback(async () => {
+    const mine = ++newest.current;
+    const current = (old) => old.key === key && mine === newest.current;
     try {
       const data = await loader.current();
-      setState((old) => (old.key === key ? { key, data, error: null } : old));
+      setState((old) => (current(old) ? { key, data, error: null } : old));
     } catch (error) {
-      setState((old) => (old.key === key ? { ...old, error } : old));
+      setState((old) => (current(old) ? { ...old, error } : old));
     }
   }, [key]);
   useEffect(() => {

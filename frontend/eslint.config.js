@@ -9,6 +9,8 @@ const browser = Object.fromEntries(
     "fetch",
     "matchMedia",
     "setInterval",
+    "setTimeout",
+    "clearTimeout",
     "clearInterval",
     "ResizeObserver",
     "FormData",

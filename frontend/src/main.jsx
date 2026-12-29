@@ -13,7 +13,6 @@ const PAGES = [
   ["history", "Incidents"],
   ["analyze", "Run an analysis"],
 ];
-const DARK = "(prefers-color-scheme: dark)";
 const read = () => location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
 
 function useRoute() {
@@ -30,17 +29,7 @@ function useRoute() {
 }
 
 function Theme() {
-  const [theme, setTheme] = useState(
-    document.documentElement.dataset.theme || (matchMedia(DARK).matches ? "dark" : "light"),
-  );
-  useEffect(() => {
-    const system = matchMedia(DARK);
-    const follow = () => {
-      if (!document.documentElement.dataset.theme) setTheme(system.matches ? "dark" : "light");
-    };
-    system.addEventListener("change", follow);
-    return () => system.removeEventListener("change", follow);
-  }, []);
+  const [theme, setTheme] = useState(document.documentElement.dataset.theme || "dark");
   const next = theme === "dark" ? "light" : "dark";
   return (
     <button
@@ -61,6 +50,11 @@ function Theme() {
   );
 }
 
+const ICONS = {
+  "": "M4 13h6V4H4zM14 20h6v-9h-6zM4 20h6v-3H4zM14 7h6V4h-6z",
+  history: "M4 6h16M4 12h16M4 18h10",
+  analyze: "M12 16V5M7.5 9.5L12 5l4.5 4.5M4 16v4h16v-4",
+};
 const Mark = () => (
   <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
     <path d="M4 5h6v7h5v7" stroke="currentColor" strokeWidth="2" />
@@ -78,7 +72,7 @@ function Console({ login }) {
     return {
       artifacts,
       history,
-      rows: incidentRows(artifacts, history),
+      rows: incidentRows(artifacts, history).filter((row) => !row.healthy),
       total: artifacts.length,
       loadedAt: Date.now(),
     };
@@ -106,7 +100,8 @@ function Console({ login }) {
   useEffect(() => {
     if (!id) changed();
   }, [page, id, changed]);
-  const current = page === "incidents" ? (id ? null : "history") : page;
+  const current = page === "incidents" ? "history" : page;
+  const where = PAGES.find(([path]) => path === current)?.[1] || "Overview";
   return (
     <>
       <a
@@ -119,7 +114,7 @@ function Console({ login }) {
       >
         Skip to content
       </a>
-      <header className="bar">
+      <aside className="side">
         <a className="logo" href="#/">
           <Mark />
           RootTrace
@@ -127,48 +122,59 @@ function Console({ login }) {
         <nav aria-label="Main">
           {PAGES.map(([path, name]) => (
             <a key={path} href={`#/${path}`} aria-current={current === path ? "page" : undefined}>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d={ICONS[path]} />
+              </svg>
               {name}
             </a>
           ))}
         </nav>
-        <div className="bar-end">
-          <span className={`live ${online === false ? "off" : ""}`}>
-            <i />
-            {online === null ? "Connecting" : online ? "Live" : "Offline"}
-          </span>
-          <Theme />
-          {login && (
-            <button
-              type="button"
-              className="quiet"
-              title={`Signed in as ${login.user.login}`}
-              onClick={async () => {
-                await fetch("/auth/logout", { method: "POST", headers: { "X-CSRF-Token": login.csrf_token } }).catch(
-                  () => {},
-                );
-                location.reload();
-              }}
-            >
-              Sign out
-            </button>
+        <a className="classic" href="/ui/">
+          Classic console
+        </a>
+      </aside>
+      <div className="page">
+        <header className="bar">
+          <nav className="crumbs" aria-label="Breadcrumb">
+            <a href="#/">RootTrace</a>
+            {page === "incidents" && id && <a href="#/history">Incidents</a>}
+            <span aria-current="page">{page === "incidents" && id ? "Incident" : where}</span>
+          </nav>
+          <div className="bar-end">
+            <span className={`live ${online === false ? "off" : ""}`}>
+              <i />
+              {online === null ? "Connecting" : online ? "Live" : "Offline"}
+            </span>
+            <Theme />
+            {login && (
+              <button
+                type="button"
+                className="quiet"
+                title={`Signed in as ${login.user.login}`}
+                onClick={async () => {
+                  await fetch("/auth/logout", { method: "POST", headers: { "X-CSRF-Token": login.csrf_token } }).catch(
+                    () => {},
+                  );
+                  location.reload();
+                }}
+              >
+                Sign out
+              </button>
+            )}
+          </div>
+        </header>
+        <main id="main" tabIndex={-1}>
+          {page === "incidents" && id ? (
+            <Incident key={id} id={id} overview={data} />
+          ) : page === "analyze" ? (
+            <Analyze run={run} setRun={setRun} onFinished={changed} />
+          ) : page === "history" || page === "incidents" ? (
+            <History data={data} />
+          ) : (
+            <Overview data={data} />
           )}
-        </div>
-      </header>
-      <main id="main" tabIndex={-1}>
-        {page === "incidents" && id ? (
-          <Incident key={id} id={id} overview={data} />
-        ) : page === "analyze" ? (
-          <Analyze run={run} setRun={setRun} onFinished={changed} />
-        ) : page === "history" || page === "incidents" ? (
-          <History data={data} />
-        ) : (
-          <Overview data={data} />
-        )}
-      </main>
-      <footer>
-        <span>Times are in your time zone.</span>
-        <a href="/ui/">Classic console</a>
-      </footer>
+        </main>
+      </div>
     </>
   );
 }

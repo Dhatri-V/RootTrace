@@ -17,19 +17,20 @@ import {
   suspect,
   tokens,
 } from "../model.js";
-import Trace from "../Trace.jsx";
+import { IncidentTrace, ServiceMap } from "../Story.jsx";
 import { Card, Empty, Failure, Loading, percent, plural, Status, Tile } from "../ui.jsx";
 import { Recovery } from "./Actions.jsx";
 import { outcome } from "./Overview.jsx";
 
 const COLORS = ["var(--s1)", "var(--s2)", "var(--s3)"];
-const paint = (series) => series.map((s, i) => ({ ...s, color: COLORS[i] }));
+const paint = (series) => series.map((s, i) => ({ ...s, color: COLORS[i], dash: i === 2 }));
 const pointRows = (series, format) =>
   series.flatMap((s) => s.points.map((p) => [clock(p.at, true), s.name, format(p.value)]));
 
 function Evidence({ events, cited }) {
   const [view, setView] = useState("errors");
   const [text, setText] = useState("");
+  const [limit, setLimit] = useState(200);
   const words = text.trim().toLowerCase();
   const rows = events.filter(
     (e) =>
@@ -39,7 +40,7 @@ function Evidence({ events, cited }) {
   return (
     <Card
       title="Evidence"
-      note={`${plural(rows.length, "log record")} shown of ${events.length}`}
+      note={`${plural(Math.min(rows.length, limit), "log record")} shown of ${events.length}`}
       action={
         <div className="evidence-tools">
           <div className="segments" role="group" aria-label="Records">
@@ -75,7 +76,7 @@ function Evidence({ events, cited }) {
               </tr>
             </thead>
             <tbody>
-              {rows.slice(0, 200).map((e) => (
+              {rows.slice(0, limit).map((e) => (
                 <tr key={e.event_id}>
                   <td>{clock(ms(e.timestamp), true)}</td>
                   <td>{e.service || e.vm_id || "—"}</td>
@@ -95,6 +96,11 @@ function Evidence({ events, cited }) {
               ))}
             </tbody>
           </table>
+          {rows.length > limit && (
+            <button type="button" className="button more" onClick={() => setLimit(limit + 200)}>
+              Show more
+            </button>
+          )}
         </div>
       ) : (
         <Empty title="No records match" />
@@ -164,11 +170,9 @@ export default function Incident({ id, overview }) {
   }, id);
   // Loaded apart: asking a stopped shop about a rollback can take a while and must not hold up the page.
   const repair = useLoad(async () => {
-    const [rollback, fix] = await Promise.all(
-      ["rollback", "fix-pull-request"].map((name) =>
-        api(`/incidents/${encodeURIComponent(id)}/${name}`).catch(() => null),
-      ),
-    );
+    const rollback = await api(`/incidents/${encodeURIComponent(id)}/rollback`);
+    // Asked second, so a rollback that just finished already allows the fix.
+    const fix = await api(`/incidents/${encodeURIComponent(id)}/fix-pull-request`);
     return { rollback, fix };
   }, id);
   if (page.error) return <Failure error={page.error} retry={page.refresh} />;
@@ -209,7 +213,6 @@ export default function Incident({ id, overview }) {
       <div className="page-head incident-head">
         <div>
           <p className="over">
-            <a href="#/">Overview</a>
             <Status tone={tone}>{text}</Status>
             {row.at !== null && `${day(row.at)}, ${clock(row.at)}`}
           </p>
@@ -225,13 +228,12 @@ export default function Incident({ id, overview }) {
           value={row.service || "Not found"}
           detail={row.explained ? layerName(row.layer) : "Needs an engineer"}
         />
-        <Tile label="Confidence" value={percent(row.confidence)} detail="As scored by the AI" meter={row.confidence} />
+        <Tile label="Confidence" value={percent(row.confidence)} detail="As scored by the AI" />
         <Tile
           label={isRequests ? "Failed requests" : "Error records"}
           value={isRequests ? failed : errors.length}
           detail={isRequests ? `of ${requests} at ${flow.service}, server errors` : `of ${events.length} log records`}
-          meter={isRequests && requests ? failed / requests : events.length ? errors.length / events.length : null}
-          tone="bad"
+          tone={failed || errors.length ? "bad" : ""}
         />
         <Tile
           label="Analysis time"
@@ -242,11 +244,13 @@ export default function Incident({ id, overview }) {
           label="Time to recover"
           value={duration(recoveryMs)}
           detail={recoveryMs === null ? "No proven recovery" : "From the first error"}
+          tone={recoveryMs === null ? "" : "good"}
         />
       </div>
-      <section className="card">
-        <Trace steps={steps} />
-      </section>
+      <div className="grid story">
+        <ServiceMap incident={incident} events={events} />
+        <IncidentTrace steps={steps} />
+      </div>
       <div className="grid two-one">
         <div className="stack">
           <Card
@@ -354,6 +358,8 @@ export default function Incident({ id, overview }) {
           <Card title="Recovery">
             {repair.data ? (
               <Recovery id={encodeURIComponent(id)} rollback={rollback} fix={fix} refresh={repair.refresh} />
+            ) : repair.error ? (
+              <Failure error={repair.error} retry={repair.refresh} />
             ) : (
               <Loading />
             )}
@@ -371,7 +377,7 @@ export default function Incident({ id, overview }) {
                 items={causes.map((c) => ({
                   ...c,
                   note: c.chosen ? "Root cause" : "Less likely",
-                  color: c.chosen ? "var(--s1)" : "var(--muted-mark)",
+                  color: c.chosen ? "var(--s1)" : "var(--s3)",
                 }))}
               />
             ) : (

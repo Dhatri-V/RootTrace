@@ -11,8 +11,10 @@ import {
   median,
   ms,
   serverLoad,
+  serviceMap,
   stages,
   totals,
+  trace,
   within,
 } from "../src/model.js";
 
@@ -62,6 +64,12 @@ describe("incident numbers", () => {
     });
     expect(median([null, undefined])).toBeNull();
     expect(duration(null)).toBe("—");
+  });
+
+  it("does not call a healthy analysis unexplained, and counts old rollbacks from the history", () => {
+    const [row] = incidentRows([artifact("a", { analysis_outcome: "no_anomaly_detected" })], null);
+    expect(row).toMatchObject({ healthy: true, explained: false });
+    expect(totals([row], [{ tried: 3, recovered: 2 }])).toMatchObject({ tried: 3, recovered: 2 });
   });
 
   it("filters by age and ranks counts", () => {
@@ -175,6 +183,12 @@ describe("charts", () => {
     expect(chart.bins.reduce((sum, b) => [sum[0] + b.ok, sum[1] + b.bad], [0, 0])).toEqual([6, 3]);
   });
 
+  it("does not count requests as good when their errors were not recorded", () => {
+    const events = [event(window.start, {}, { request_count: 5 }), event(window.end, {}, { request_count: 5 })];
+    expect(activity(events, window).kind).toBe("records");
+    expect(serviceMap({}, events).nodes[0].requests).toBe(0);
+  });
+
   it("falls back to log records, keeps every record and copes with none", () => {
     const chart = activity([event(window.start, { severity: "error" }), event(window.end)], window);
     expect(chart.kind).toBe("records");
@@ -198,5 +212,75 @@ describe("charts", () => {
       ["CPU", 98.4],
       ["Memory", 24.2],
     ]);
+  });
+});
+
+describe("trace", () => {
+  const step = (key, at, gap = null) => ({ key, name: key, at, gap });
+
+  it("draws one bar per stretch and the outage from the first error to recovery", () => {
+    const steps = [
+      step("deployed", 0),
+      step("failed", 9, 9),
+      step("approved", 20, 11),
+      step("recovered", 30, 10),
+      step("fixed", null),
+    ];
+    const found = trace(steps);
+    expect(found.spans.map((s) => [s.key, s.from, s.to])).toEqual([
+      ["failed", 0, 9],
+      ["approved", 9, 20],
+      ["recovered", 20, 30],
+    ]);
+    expect(found.outage).toEqual({ from: 9, to: 30, over: true });
+    expect(trace(steps.slice(0, 3)).outage).toEqual({ from: 9, to: 20, over: false });
+  });
+
+  it("leaves out steps from another day and needs two steps", () => {
+    const found = trace([step("failed", 1), step("started", 1e10), step("found", 1e10 + 5, 5)]);
+    expect(found).toMatchObject({ start: 1e10, end: 1e10 + 5 });
+    expect(found.outage).toBeUndefined();
+    expect(trace([step("failed", 1)])).toBeNull();
+    expect(trace([])).toBeNull();
+  });
+});
+
+describe("service map", () => {
+  const vm = { component_id: "i-1", kind: "vm", layer: "vm_guest_os" };
+
+  it("orders the services by who calls whom and marks the root cause", () => {
+    const incident = {
+      root_cause_component: { component_id: "orders", layer: "application" },
+      affected_components: [vm],
+    };
+    const map = serviceMap(incident, [
+      event(
+        "2026-12-29T04:00:00Z",
+        { service: "orders" },
+        { request_count: 4, error_5xx_count: 3, p95_duration_ms: 9 },
+      ),
+      event("2026-12-29T04:00:00Z", {}, { request_count: 5, error_5xx_count: 0 }),
+      event("2026-12-29T04:00:00Z", {}, { request_count: 7, error_5xx_count: 0, route: "/readyz" }),
+      event("2026-12-29T04:00:00Z", { service: null }, { metric_name: "CPUUtilization", value: 12 }),
+    ]);
+    expect(map.nodes.map((n) => [n.name, n.requests, n.failed, n.root, n.calls])).toEqual([
+      ["gateway", 5, 0, false, true],
+      ["orders", 4, 3, true, false],
+    ]);
+    expect(map.host).toEqual({ name: "i-1", load: [{ name: "CPU", value: 12 }], root: false });
+  });
+
+  it("draws no call between services it does not know and marks a failing server", () => {
+    const incident = { root_cause_component: vm, affected_components: [vm] };
+    const map = serviceMap(incident, [
+      event("2026-10-30T10:00:00Z", { service: "redis" }),
+      event("2026-10-30T10:00:00Z", { service: "cart" }),
+    ]);
+    expect(map.nodes.map((n) => [n.name, n.calls])).toEqual([
+      ["cart", false],
+      ["redis", false],
+    ]);
+    expect(map.host.root).toBe(true);
+    expect(serviceMap({}, [])).toEqual({ nodes: [], host: null });
   });
 });

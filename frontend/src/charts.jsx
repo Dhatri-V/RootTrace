@@ -43,7 +43,7 @@ export const Legend = ({ items }) => (
   <ul className="legend">
     {items.map((item) => (
       <li key={item.name}>
-        <i style={{ background: item.color }} />
+        <i className={item.dash ? "dash" : ""} style={{ background: item.color, borderColor: item.color }} />
         {item.name}
       </li>
     ))}
@@ -250,6 +250,7 @@ export function Lines({ series, start, end, height = 200, format = String, label
                   fill="none"
                   stroke={s.color}
                   strokeWidth="2"
+                  strokeDasharray={s.dash ? "6 5" : undefined}
                   strokeLinejoin="round"
                   strokeLinecap="round"
                 />
@@ -302,26 +303,20 @@ export function Bars({ items, format = String, max, color = "var(--s1)" }) {
   );
 }
 
-/** One whole split into parts; the share is printed only where it fits. */
+/** One whole split into parts; the values are in the legend. */
 export function Split({ parts, format }) {
-  const total = parts.reduce((sum, part) => sum + part.value, 0);
   return (
     <>
       <div className="split" role="img" aria-label={parts.map((p) => `${p.label}: ${format(p.value)}`).join(", ")}>
-        {parts.map((part) => {
-          const share = part.value / total;
-          return (
-            <span
-              key={part.label}
-              title={`${part.label}: ${format(part.value)}`}
-              style={{ flexGrow: part.value, background: part.color }}
-            >
-              {share > 0.16 ? format(part.value) : ""}
-            </span>
-          );
-        })}
+        {parts.map((part) => (
+          <span
+            key={part.label}
+            title={`${part.label}: ${format(part.value)}`}
+            style={{ flexGrow: part.value, background: part.color }}
+          />
+        ))}
       </div>
-      <Legend items={parts.map((p) => ({ name: p.label, color: p.color }))} />
+      <Legend items={parts.map((p) => ({ name: `${p.label} ${format(p.value)}`, color: p.color }))} />
     </>
   );
 }

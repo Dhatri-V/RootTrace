@@ -11,7 +11,7 @@
     <script>
       try {
         const saved = localStorage.getItem("cloudrca-theme");
-        if (saved === "light" || saved === "dark") document.documentElement.dataset.theme = saved;
+        if (saved === "light") document.documentElement.dataset.theme = saved;
       } catch {}
     </script>
     <script type="module" crossorigin src="./app.js"></script>

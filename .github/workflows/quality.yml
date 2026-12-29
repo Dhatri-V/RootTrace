@@ -39,4 +39,4 @@ jobs:
       - run: npm test
       - run: npm run build
       - name: The committed build matches the source
-        run: git add -N ../backend/src/cloudrca_backend/console && git diff --exit-code -- ../backend/src/cloudrca_backend/console
+        run: git add -N ../backend/src/cloudrca_backend/console && git diff --exit-code HEAD -- ../backend/src/cloudrca_backend/console

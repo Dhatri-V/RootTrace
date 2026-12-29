@@ -42,11 +42,11 @@ function Approve({ label, confirm, path, body, onDone }) {
     try {
       localStorage.setItem("roottrace-approver", name.trim());
       await send(path, { ...body, approver_name: name.trim() });
-      onDone();
+      await onDone();
     } catch (problem) {
       setError(problem.message);
-      setStep("idle");
     }
+    setStep("idle"); // a failed attempt may be tried again
   };
   return (
     <form
