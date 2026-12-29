@@ -56,7 +56,7 @@ Built by team **RootTrace** for **CODERED'26** (BMS Institute of Technology and 
    .venv/bin/cloudrca-api
    ```
 
-   Open `http://127.0.0.1:8000/ui/` (or `http://localhost:8000/ui/`).
+   Open `http://127.0.0.1:8000/` (or `http://localhost:8000/`).
 
    > **API/console vs. full AI-powered RCA:** Starting `cloudrca-api` and browsing the web console works without AI provider credentials. However, executing **full AI-powered RCA** (including on the bundled sample incident) requires **JCode**, a configured **Qwen specialist endpoint**, and a configured **OpenAI-compatible main-RCA endpoint** (Google Gemini through `CLOUDRCA_GLM_*` and `GEMINI_API_KEY`) with valid credentials in the process environment. Without them, analysis jobs finish as `failed` with an error naming the missing setting.
 
@@ -107,10 +107,10 @@ Specialist observations, hypotheses, components, time ranges, and evidence are v
 - SQLite for the local persistence implementation, with the selected retrieval/storage interfaces
 - JCode CLI with a Qwen-compatible specialist runtime (`A1`/`A2`/`A3`) and a Google Gemini main-RCA agent
 - Python RAG/retrieval, orchestration, incident grouping, and cross-layer correlation components
-- Built-in HTML/CSS/JS web console (`/ui/`), plus Streamlit and Plotly for the optional local dashboard
+- React dashboard (`/app/`, source in `frontend/`), the classic HTML/CSS/JS console (`/ui/`), plus Streamlit and Plotly for the optional local dashboard
 - pytest, Ruff, and mypy for validation
 
-The active application and CI are Python-only. Running the project does **not** require Docker, containers, Docker Compose, React, Node.js, Vite, or TypeScript. The historical `frontend/` source and older decision records are retained as project history, but are not part of the supported local runtime.
+Running the project does **not** require Docker, containers, or Node.js: the built dashboard is committed in `backend/src/cloudrca_backend/console/`. Only changing the dashboard needs Node.js 22.13 or newer; see `docs/development.md`.
 
 ## Input data
 
@@ -151,7 +151,9 @@ In Terminal 1 from the repository root, load `.env` using the shell command in `
 
 Analysis calls the A1/A2/A3 Qwen specialists and the main-RCA agent through JCode. Main RCA uses Google's Gemini 3.8 Flash via `https://generativelanguage.googleapis.com/v1beta/openai/`; set `GEMINI_API_KEY` in your gitignored `.env` and keep `CLOUDRCA_GLM_API_KEY_ENV=GEMINI_API_KEY`. The Qwen specialists remain configured separately with `CLOUDRCA_QWEN_*`. Provider timeouts and temporary errors, including HTTP 429 and 5xx responses, are retried up to the configured retry limit with bounded exponential backoff. For the main agent, a backup is on by default: if the main model fails this way once, the agent switches to the specialists' model, and the report names the model that wrote it. Set `CLOUDRCA_MAIN_RCA_FALLBACK=off` to retry the main model instead. Missing credentials and provider authentication failures finish as `failed` with a clear configuration error; normalized events and candidate incidents are still stored for inspection.
 
-Open the built-in browser console at `http://127.0.0.1:8000/ui/` (light and dark themes). It provides a **Dashboard** with an incident map, an **Incidents** list, each incident's root cause, fixes, agent walkthrough, timeline, and evidence, and a **Run analysis** page with log upload and a bundled sample incident.
+Open the dashboard at `http://127.0.0.1:8000/` (light and dark themes). It leads with numbers and charts: an **Overview** of all incidents, a page per incident with its timeline from the bad deployment to the fix, requests, response times, server load, the suspected commit and the rollback approval, the **Incidents** history, and **Run an analysis**.
+
+The classic console at `http://127.0.0.1:8000/ui/` has every detail of a report, the reviews and the team page. It provides a **Dashboard** with an incident map, an **Incidents** list, each incident's root cause, fixes, agent walkthrough, timeline, and evidence, and a **Run analysis** page with log upload and a bundled sample incident.
 
 Optionally, Terminal 2 starts the older Streamlit dashboard:
 

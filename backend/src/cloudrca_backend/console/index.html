@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>RootTrace</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Cpath d='M4 5h6v7h5v7' stroke='%23257de0' stroke-width='2.4'/%3E%3Ccircle cx='4' cy='5' r='2.6' fill='%23257de0'/%3E%3Ccircle cx='15' cy='19' r='4' fill='%23dc3c3d'/%3E%3C/svg%3E"
+    />
+    <script>
+      try {
+        const saved = localStorage.getItem("cloudrca-theme");
+        if (saved === "light" || saved === "dark") document.documentElement.dataset.theme = saved;
+      } catch {}
+    </script>
+    <script type="module" crossorigin src="./app.js"></script>
+    <link rel="stylesheet" crossorigin href="./app.css">
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>
