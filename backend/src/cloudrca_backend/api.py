@@ -49,6 +49,7 @@ from starlette.middleware.base import RequestResponseEndpoint
 from .auth import Login, LoginConfig, acting_name, load_login
 from .blob_store import BlobStore, blob_store_from_env
 from .deployment_correlation import Deployment
+from .fix_pull_request import GitHub, GitHubError, load_github, open_fix
 from .incident_history import History, build_row, history_table, summarize
 from .job_queue import JobQueue
 from .live_intake import MAX_BATCH_BYTES, MAX_BATCH_RECORDS, LiveIntake, app_for_key, load_intake_keys, utc_now
@@ -185,6 +186,20 @@ class Rollback(BaseModel):
     detail: dict[str, object] = Field(default_factory=dict)
 
 
+class FixApproval(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    approver_name: str = Field(min_length=1, max_length=100, pattern=r"^[^\r\n]*\S[^\r\n]*$")
+
+
+class FixPullRequest(BaseModel):
+    """``state`` is off, waiting (no successful rollback yet), ready, running, failed or opened."""
+
+    state: str
+    approved_by: str | None = None
+    approved_at: datetime | None = None
+    detail: dict[str, object] = Field(default_factory=dict)
+
+
 class IncidentReviews(BaseModel):
     incident_id: str
     targets: dict[str, TargetReviews]
@@ -252,6 +267,14 @@ incident_reviews_table = Table(
     Column("reviewer_name", Text, nullable=False),
     Column("decision", Text, nullable=False),
     Column("created_at", Text, nullable=False),
+)
+
+FIX_LIMIT = timedelta(minutes=2)  # longer than the three GitHub calls can take
+fix_requests_table = Table(
+    "fix_pull_requests", metadata,
+    Column("commit_id", Text, primary_key=True),  # one pull request per bad commit, enforced by the database
+    Column("state", Text, nullable=False), Column("approved_by", Text, nullable=False),
+    Column("approved_at", Text, nullable=False), Column("detail", Text, nullable=False),
 )
 
 ROLLBACK_LIMIT = timedelta(minutes=10)  # longer than an attempt should take; after this the result is unknown until it is saved
@@ -437,6 +460,36 @@ class JobRepository:
             latest = history[0] if history and history[0].decision != "cleared" else None
             targets[target] = TargetReviews(latest=latest, history=history)
         return targets
+
+    def fix_request(self, commit: str) -> FixPullRequest | None:
+        with self.engine.connect() as connection:
+            row = connection.execute(select(fix_requests_table).where(fix_requests_table.c.commit_id == commit)).first()
+        if row is None:
+            return None
+        state, detail, approved_at = str(row.state), json.loads(str(row.detail)), datetime.fromisoformat(str(row.approved_at))
+        if state == "running" and datetime.now(UTC) - approved_at > FIX_LIMIT:
+            state, detail = "failed", {"message": "The last attempt was interrupted. It is safe to try again."}
+        return FixPullRequest(state=state, approved_by=str(row.approved_by), approved_at=approved_at, detail=detail)
+
+    def claim_fix(self, commit: str, approver: str) -> bool:
+        """Only one caller may open the pull request. A failed or interrupted attempt can be tried again."""
+        now, row = datetime.now(UTC), fix_requests_table.c
+        values = {"state": "running", "approved_by": approver, "approved_at": now.isoformat(), "detail": "{}"}
+        stopped = (row.state == "failed") | ((row.state == "running") & (row.approved_at < (now - FIX_LIMIT).isoformat()))
+        try:
+            with self.engine.begin() as connection:
+                if connection.execute(update(fix_requests_table).where(row.commit_id == commit, stopped).values(**values)).rowcount:
+                    return True
+                connection.execute(insert(fix_requests_table).values(commit_id=commit, **values))
+        except IntegrityError:
+            return False
+        return True
+
+    def finish_fix(self, commit: str, state: str, detail: Mapping[str, object]) -> None:
+        with self.engine.begin() as connection:
+            connection.execute(
+                update(fix_requests_table).where(fix_requests_table.c.commit_id == commit).values(state=state, detail=json.dumps(detail))
+            )
 
     def rollback(self, key: str) -> Rollback | None:
         with self.engine.connect() as connection:
@@ -757,6 +810,7 @@ def create_app(
     clock: Callable[[], datetime] = utc_now,
     shop: Shop | None = None,
     login: LoginConfig | None = None,
+    github: GitHub | None = None,
 ) -> FastAPI:
     """With ``queue`` set, jobs go to the queue for the worker service instead of running inside the API."""
     repository = JobRepository(database, blobs)
@@ -1043,6 +1097,44 @@ def create_app(
         tasks.add_task(run)
         return cast(Rollback, repository.rollback(key))
 
+    def recovered_change(key: str) -> tuple[str, dict[str, object]] | None:
+        """The commit an engineer approved undoing, once test orders proved that undoing it worked."""
+        done = repository.rollback(key)
+        change = done.detail.get("change") if done and done.state == "recovered" else None
+        return (str(change["commit"]), done.detail) if done and isinstance(change, dict) and change.get("commit") else None
+
+    @app.get("/api/v1/incidents/{incident_id}/fix-pull-request", response_model=FixPullRequest)
+    def fix_status(incident_id: str) -> FixPullRequest:
+        found = recovered_change(str(incident_detail(incident_id).payload.get("incident_id")))
+        saved = repository.fix_request(found[0]) if found else None
+        if saved and (saved.state != "failed" or github):
+            return saved
+        return FixPullRequest(state="off" if github is None else "ready" if found else "waiting")
+
+    @app.post("/api/v1/incidents/{incident_id}/fix-pull-request", status_code=201, response_model=FixPullRequest)
+    def approve_fix(incident_id: str, request: FixApproval, http: Request) -> FixPullRequest:
+        """Open one pull request that reverts the rolled-back change. Only an engineer can merge it."""
+        key, report, events, _ = rollback_evidence(incident_id)
+        found = recovered_change(key)
+        if github is None or report is None:
+            raise HTTPException(status_code=409, detail="fix pull requests are not set up for this incident")
+        if found is None:
+            raise HTTPException(status_code=409, detail="an approved rollback must fix the shop first")
+        commit, detail = found
+        approver = acting_name(http, request.approver_name.strip())
+        if not repository.claim_fix(commit, approver):
+            raise HTTPException(status_code=409, detail="this bad change already has its fix pull request")
+        try:
+            state, result = "opened", open_fix(github, report, events, detail, approver)
+        except GitHubError as error:
+            state, result = "failed", {"message": str(error)}
+        except Exception as error:  # the attempt must never stay "running"
+            logger.error("fix_pull_request_failed", error_type=type(error).__name__)
+            state, result = "failed", {"message": "Something unexpected stopped it. It is safe to try again."}
+        repository.finish_fix(commit, state, result)
+        logger.info("fix_pull_request_finished", state=state)
+        return cast(FixPullRequest, repository.fix_request(commit))
+
     @app.get("/api/v1/incidents/{incident_id}/reviews", response_model=IncidentReviews)
     def incident_reviews(incident_id: str) -> IncidentReviews:
         try:
@@ -1125,11 +1217,11 @@ def main() -> None:
     if queue_url:
         from .job_queue import SqsJobQueue
 
-        uvicorn.run(create_app(database, queue=SqsJobQueue(queue_url), blobs=blob_store_from_env(), ingest_keys=load_intake_keys(os.environ), shop=load_shop(os.environ), login=load_login(os.environ)), host=host, port=port)
+        uvicorn.run(create_app(database, queue=SqsJobQueue(queue_url), blobs=blob_store_from_env(), ingest_keys=load_intake_keys(os.environ), shop=load_shop(os.environ), github=load_github(os.environ), login=load_login(os.environ)), host=host, port=port)
         return
     from .pipeline import build_production_pipeline
 
     repository = JobRepository(database)
     runner = build_production_pipeline(repository.dataset_content, deployment_lookup=repository.latest_deployment)
-    app = create_app(database, runner, ingest_keys=load_intake_keys(os.environ), shop=load_shop(os.environ), login=load_login(os.environ))
+    app = create_app(database, runner, ingest_keys=load_intake_keys(os.environ), shop=load_shop(os.environ), github=load_github(os.environ), login=load_login(os.environ))
     uvicorn.run(app, host=host, port=port)
