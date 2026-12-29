@@ -190,6 +190,8 @@ The offline demo uses a temporary SQLite database, synthetic deployments and an 
 
 ### Import deployments into your running API
 
+With `CLOUDRCA_SHOP_DEPLOY_COMMAND` and `CLOUDRCA_SHOP_URL` set, the API reads the shop's own change records before each analysis, so nothing needs importing. If the shop cannot answer, the analysis uses the records already saved. For other apps, or with the queue and worker setup, import them as below.
+
 Before starting the API or worker that analyzes jobs, optionally set `CLOUDRCA_SOURCE_ROOT` to the absolute root of a trusted local Git checkout with Git on PATH. For the shop use the RootTrace repository root. Only enable this for a checkout whose history is safe for all API users to read. Source excerpts persist in incident and report artifacts and downloads. File filtering and credential redaction are best effort. Restrict access to the API and import only trusted records.
 
 The endpoint uses the same X-API-Key check as live logs. Configure the server with CLOUDRCA_INGEST_KEYS and set ROOTTRACE_INGEST_KEY in your client environment to one corresponding value. Without a configured key, ingestion returns 401. Post one JSON object per request before analyzing or replaying a dataset. In PowerShell, use either input file.

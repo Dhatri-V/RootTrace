@@ -796,6 +796,19 @@ def execute_job(repository: JobRepository, runner: AnalysisRunner, job_id: str) 
             logger.error("analysis_job_state_not_recorded", job_id=job_id, error_type=type(transition_error).__name__)
 
 
+def with_shop_deployments(runner: AnalysisRunner, repository: JobRepository, shop: Shop) -> AnalysisRunner:
+    """Before each analysis, copy the shop's own change records, so an error can be matched to its commit."""
+    def run(payload: dict[str, object]) -> AnalysisResult:
+        try:
+            for record in shop.run("history", timeout=60):
+                repository.save_deployment(Deployment.model_validate(record))
+        except (RollbackError, ValidationError, SQLAlchemyError) as error:  # the analysis still works with what is saved
+            logger.warning("shop_deployments_not_read", error_type=type(error).__name__)
+        return runner(payload)
+
+    return run
+
+
 WEB_DIR = Path(__file__).parent / "web"  # the browser console, served at /ui
 
 
@@ -1222,6 +1235,9 @@ def main() -> None:
     from .pipeline import build_production_pipeline
 
     repository = JobRepository(database)
-    runner = build_production_pipeline(repository.dataset_content, deployment_lookup=repository.latest_deployment)
-    app = create_app(database, runner, ingest_keys=load_intake_keys(os.environ), shop=load_shop(os.environ), github=load_github(os.environ), login=load_login(os.environ))
+    runner: AnalysisRunner = build_production_pipeline(repository.dataset_content, deployment_lookup=repository.latest_deployment)
+    shop = load_shop(os.environ)
+    if shop:
+        runner = with_shop_deployments(runner, repository, shop)
+    app = create_app(database, runner, ingest_keys=load_intake_keys(os.environ), shop=shop, github=load_github(os.environ), login=load_login(os.environ))
     uvicorn.run(app, host=host, port=port)

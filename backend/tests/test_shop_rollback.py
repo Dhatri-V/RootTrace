@@ -6,7 +6,7 @@ import json
 import sys
 import threading
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
@@ -287,3 +287,23 @@ def test_settings_turn_rollback_on_only_when_complete() -> None:
     assert ready == Shop(("python", "my tool.py"), "http://localhost:8080")
     with pytest.raises(ValueError, match="both"):
         load_shop({"CLOUDRCA_SHOP_DEPLOY_COMMAND": "python tool.py"})
+
+
+def test_the_shops_change_records_are_ready_before_each_analysis(tmp_path: Path, shop: tuple[Path, Shop]) -> None:
+    folder, target = shop
+    repository = api.JobRepository(tmp_path / "jobs.sqlite3")
+    commits: list[str | None] = []
+
+    def analysis(payload: dict[str, object]) -> api.AnalysisResult:
+        found = repository.latest_deployment("orders", datetime(2026, 12, 28, tzinfo=UTC), datetime(2026, 12, 28, 18, 11, tzinfo=UTC))
+        commits.append(found.commit if found else None)
+        return api.AnalysisResult()
+
+    (folder / "history.json").write_text(json.dumps([{**item, "service": "shop", "files_changed": ["orders/app.py"]} for item in HISTORY]))
+    api.with_shop_deployments(analysis, repository, target)({})
+    # A paused shop or a damaged record must never stop an analysis.
+    (folder / "history.json").write_text("broken")
+    api.with_shop_deployments(analysis, repository, target)({})
+    (folder / "history.json").write_text(json.dumps(HISTORY))
+    api.with_shop_deployments(analysis, repository, target)({})
+    assert commits == ["b" * 40] * 3
