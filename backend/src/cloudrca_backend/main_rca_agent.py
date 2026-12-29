@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -12,7 +13,7 @@ import structlog
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .anomaly_signals import recovered_errors
-from .contracts import Layer, ModelRuntimeProvenance, NormalizedEvent, RCAReport
+from .contracts import ComponentKind, Layer, ModelRuntimeProvenance, NormalizedEvent, RCAReport, Severity
 from .correlation import CorrelationGraph
 from .event_summary import NOTABLE_HEAD as NOTABLE_HEAD  # re-exported for existing callers
 from .event_summary import NOTABLE_TAIL as NOTABLE_TAIL
@@ -294,7 +295,12 @@ REASONING_RULES = (
     "Cross-layer reasoning rules:",
     "1. Separate the component that REPORTED each error (where it was logged or measured) from the component most "
     "likely RESPONSIBLE for it. Never attribute a failure to the reporting layer by default; for example a database "
-    "error may be caused by application behaviour (concurrent writes, long transactions) or by VM/OS resource pressure.",
+    "error may be caused by application behaviour (concurrent writes, long transactions) or by VM/OS resource pressure. "
+    "When a service's error says that its call to another service was refused, timed out or got no answer, the caller only "
+    "reported it. Follow such calls to the last service that failed and make that one the root_cause_component, written as "
+    "the error names it, with kind service and layer application. It may have logged nothing, because a stopped service "
+    "cannot log. Keep the caller only when evidence shows its own fault, such as its own connection pool, settings or code. "
+    "Cite the error that names the service in the report-level evidence.",
     "2. Weigh application, database, VM/OS, and infrastructure explanations. For each candidate cite supporting and "
     "contradicting evidence; put non-selected candidates in alternative_hypotheses.",
     "3. Temporal overlap and topology do not prove causation. Every causal_chain edge needs evidence that the cause "
@@ -422,6 +428,21 @@ def _cyclic_edge_indices(report: RCAReport) -> list[int]:
     return [index for index, edge in enumerate(report.causal_chain) if reachable(edge.effect_id, edge.cause_id)]
 
 
+def _named_in_cited_error(report: RCAReport, request: MainRcaRequest) -> bool:
+    """Whether a cited error of another service names this service. A stopped service has no events of its own."""
+    root = report.root_cause_component
+    if root.kind is not ComponentKind.SERVICE or root.layer is not Layer.APPLICATION:
+        return False
+    # The whole name only: "payment" is not "payment-api", but "orders" is in "orders_service_unavailable".
+    name = re.compile(rf"(?<![a-z0-9])(?<![a-z0-9][-.]){re.escape(root.component_id)}(?![a-z0-9]|[-.][a-z0-9])", re.IGNORECASE)
+    cited = {item.reference_id for item in report.evidence}
+    return any(
+        event.event_id in cited and event.severity in (Severity.ERROR, Severity.CRITICAL)
+        and event.service != root.component_id and name.search(event.message)
+        for event in request.events
+    )
+
+
 def validate_main_rca_report(raw: str, request: MainRcaRequest, config: SpecialistRuntimeConfig) -> RCAReport:
     try:
         report = RCAReport.model_validate_json(raw)
@@ -498,9 +519,10 @@ def validate_main_rca_report(raw: str, request: MainRcaRequest, config: Speciali
             cleared,
         )
     components = {item.component_id for item in request.incident.affected_components}
-    if report.root_cause_component.component_id not in components:
+    if report.root_cause_component.component_id not in components and not _named_in_cited_error(report, request):
         reject(
-            "root cause component is not affected by the incident",
+            f"root cause component must be one of {', '.join(sorted(components))}, or a service (kind service, layer application) "
+            "that another service's error, cited in the report-level evidence, names as the call that failed",
             (_issue("root_cause_component_not_affected", "root_cause_component.component_id"),),
         )
     partial = request.workflow is not None and request.workflow.status is not WorkflowStatus.SUCCESS
