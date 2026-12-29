@@ -1,0 +1,3458 @@
+{
+  "schema_version": 1,
+  "run": {
+    "label": "live-20261229",
+    "started_at_utc": "2026-12-29T02:29:22.632137+00:00",
+    "finished_at_utc": "2026-12-29T02:58:05.838895+00:00",
+    "scenario_count": 15,
+    "live_gemini": true,
+    "baseline_prompt_version": "v1",
+    "attestation": {
+      "model": "gemini-3.1-flash-lite",
+      "tier": "free",
+      "paid_billing_enabled": false,
+      "requests_remaining": 400,
+      "checked_at": "2026-12-29T02:29:21.003200+00:00"
+    },
+    "evaluator_sha256": "bf62950b4998bca027cdf0005c370dae0dd5e6ae3fbf2232317ad1e6bbe7caa9",
+    "gemini_requests_planned": 99
+  },
+  "configuration": {
+    "roottrace_model_configured": "gemini-3.1-flash-lite",
+    "roottrace_provider_profile": "cloudrca-gemini",
+    "roottrace_provider_base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+    "qwen_model_configured": "nvidia/nemotron-3.5-lightning:free",
+    "qwen_provider_profile": "cloudrca-helpers-or",
+    "qwen_provider_base_url": "https://openrouter.ai/api/v1",
+    "routing_config": "./config/routing/aiops2025.yaml",
+    "fallback": "off",
+    "retries_and_corrections": {
+      "CLOUDRCA_MAIN_RCA_MAX_RETRIES": "2",
+      "CLOUDRCA_MAIN_RCA_MAX_REPAIR_ATTEMPTS": "3",
+      "CLOUDRCA_SPECIALIST_MAX_RETRIES": "2",
+      "CLOUDRCA_SPECIALIST_MAX_REPAIR_ATTEMPTS": "2"
+    },
+    "api_key_values_included": false
+  },
+  "scenarios": [
+    {
+      "scenario_id": "aiops_adservice_memory_stress",
+      "description": "A derived, sanitized AIOps2025 memory-stress case with high application latency and errors.",
+      "dataset": "aiops_adservice_memory_stress.jsonl",
+      "input_sha256": "6fba702431fc4efc0d55297ff5bfc957b4db3002135c14998e2b3747e63f6df2",
+      "expected_sha256": "147245ed388f8689d15eaf46783155fa2964818d4cb84acbe319f2df1cab0bb2",
+      "source": "tests/fixtures/aiops2025/incidents.json fixture-case-1; scenario log records are synthetic and sanitized",
+      "expected_layer": "application",
+      "expected_component": "adservice",
+      "expected_cause": "Memory stress in adservice causes allocation failures and request timeouts."
+    },
+    {
+      "scenario_id": "aiops_recommendation_pod_failure",
+      "description": "A derived, sanitized AIOps2025 pod-failure case with recommendation-service unavailability.",
+      "dataset": "aiops_recommendation_pod_failure.jsonl",
+      "input_sha256": "ea83766f6a15e2403fd10dd6077f6f45183f32f0e39d67ef48d2fc2b31f94ba6",
+      "expected_sha256": "eb9553db32d4ef0aa3a5bf08ca1162c43517695c280a72b673cbf0ec27ba76b7",
+      "source": "tests/fixtures/aiops2025/incidents.json fixture-case-2; scenario log records are synthetic and sanitized",
+      "expected_layer": "application",
+      "expected_component": "recommendationservice",
+      "expected_cause": "The recommendationservice pod failed and its unavailable endpoint caused request failures."
+    },
+    {
+      "scenario_id": "database_corruption",
+      "description": "SQLite reports a malformed database image while host resources and request load are normal.",
+      "dataset": "database_corruption.jsonl",
+      "input_sha256": "41db9ad7c15a8ac957b3106b96a26787a66b0864d64fe3d3f2e8b13a24e318fa",
+      "expected_sha256": "8a471f24b787730dda516baf690c82ea58fe706a819b2db9431ed24bd6dd1d1b",
+      "source": "authored synthetic RootTrace known-fault fixture",
+      "expected_layer": "database",
+      "expected_component": "splitwise-sqlite",
+      "expected_cause": "SQLite database corruption causes query failures; the VM and workload remain within baseline."
+    },
+    {
+      "scenario_id": "lab_inventory_crash",
+      "description": "Issue #20 service-crash fault: Inventory is stopped, causing upstream Orders and Gateway failures.",
+      "dataset": "lab_inventory_crash.jsonl",
+      "input_sha256": "07ccb53a2ac193896a492006e808d3cd75e6ca608ead5f04fd9ad3f300f97a74",
+      "expected_sha256": "33ecbd127f62b4a1d11a60fa2c1f8c23d5fabc5b11b5e516642592a62eed66ee",
+      "source": "examples/microservices-lab/README.md, Safe local fault injection / Service crash; synthesized fixture from documented injected fault",
+      "expected_layer": "application",
+      "expected_component": "inventory",
+      "expected_cause": "The Inventory service process is unavailable; Orders and Gateway 503 responses are downstream symptoms."
+    },
+    {
+      "scenario_id": "lab_inventory_latency_timeout",
+      "description": "Issue #20 injected-latency fault: a 3500 ms delay on the Inventory hop exceeds the Orders timeout.",
+      "dataset": "lab_inventory_latency_timeout.jsonl",
+      "input_sha256": "256e42899fe9099889ad3b58ad0deddb1437f5fd8dc90dcc84fe9f645a264799",
+      "expected_sha256": "a4e9055221b04c9f760f36e0c4520f455fd395ed012b1fe1dbdbde6514b8e956",
+      "source": "examples/microservices-lab/README.md, Safe local fault injection / Injected latency; synthesized fixture from documented injected fault",
+      "expected_layer": "application",
+      "expected_component": "inventory",
+      "expected_cause": "Injected delay on the Orders-to-Inventory hop causes upstream timeouts; the Inventory handler itself stays fast."
+    },
+    {
+      "scenario_id": "lab_inventory_pool_exhaustion",
+      "description": "Issue #20 SQLite pool fault: every Inventory-process connection is checked out and requests time out acquiring one.",
+      "dataset": "lab_inventory_pool_exhaustion.jsonl",
+      "input_sha256": "8344528e21d6767a5419a74a9d1f5335552f34744e05cb71bcb09cc6a6aaa44b",
+      "expected_sha256": "c35b932bf1ad0feb5682fe387027b501f611de5e383b73b3898a63af3570c04a",
+      "source": "examples/microservices-lab/README.md, Safe local fault injection / SQLite connection-pool exhaustion; synthesized fixture from documented injected fault",
+      "expected_layer": "application",
+      "expected_component": "inventory",
+      "expected_cause": "Inventory-process SQLite connection-pool exhaustion causes acquire timeouts; this is application-process pool state, not database corruption."
+    },
+    {
+      "scenario_id": "lab_orders_crash",
+      "description": "Issue #20 service-crash fault: Orders is stopped and Gateway cannot reach its upstream.",
+      "dataset": "lab_orders_crash.jsonl",
+      "input_sha256": "9a39f65fc34af4ee0dcc56119a70dcdcc75666d62f7f3f9a681dc96d510cba45",
+      "expected_sha256": "b61b3957f999d87e8ffb7cb7292e3874c2f7435f53c67c739b4aa0b05deac0dd",
+      "source": "examples/microservices-lab/README.md, Safe local fault injection / Service crash; synthesized fixture from documented injected fault",
+      "expected_layer": "application",
+      "expected_component": "orders",
+      "expected_cause": "The Orders service process is unavailable; Gateway connection-refused responses are downstream symptoms."
+    },
+    {
+      "scenario_id": "lab_orders_latency_timeout",
+      "description": "Issue #20 injected-latency fault: a delayed Gateway-to-Orders hop exceeds the Gateway timeout.",
+      "dataset": "lab_orders_latency_timeout.jsonl",
+      "input_sha256": "c15b1ecf7600c7242325f4c9a8f937fc824a2a4386c12d57e1b362de8aad5b36",
+      "expected_sha256": "4c4f5763ef36cbf6988e1f27f5c281d77ec26686a9285e36327d642d2ec55497",
+      "source": "examples/microservices-lab/README.md, Safe local fault injection / Injected latency; synthesized fixture from documented injected fault",
+      "expected_layer": "application",
+      "expected_component": "orders",
+      "expected_cause": "Injected delay on the Gateway-to-Orders hop causes request timeouts while Orders handler work stays fast."
+    },
+    {
+      "scenario_id": "lab_orders_pool_exhaustion",
+      "description": "Issue #20 SQLite pool fault: every Orders-process connection is checked out and requests time out acquiring one.",
+      "dataset": "lab_orders_pool_exhaustion.jsonl",
+      "input_sha256": "a97d60be18f4212aeeee83f09f24298b976914637b6b6a026269d5499fb6dc08",
+      "expected_sha256": "e8af3f836f06664fb7978140435219b0d609be4e216b9b8d3876b4792b2fdca5",
+      "source": "examples/microservices-lab/README.md, Safe local fault injection / SQLite connection-pool exhaustion; synthesized fixture from documented injected fault",
+      "expected_layer": "application",
+      "expected_component": "orders",
+      "expected_cause": "Orders-process SQLite connection-pool exhaustion causes acquire timeouts; this is application-process pool state, not database corruption."
+    },
+    {
+      "scenario_id": "redis_vm_cpu",
+      "description": "Guest CPU saturation precedes Redis latency and client timeouts.",
+      "dataset": "redis_vm_cpu.jsonl",
+      "input_sha256": "2a0d7a31ffce8597e64514116b7e636daa1bb92fb1b845e82a98dd19a4c8b542",
+      "expected_sha256": "870f534ffb4032d4215e5c6e861792ee1f3b5b0b61a0f04f581a4870dfcec035",
+      "source": "authored synthetic RootTrace known-fault fixture",
+      "expected_layer": "vm_guest_os",
+      "expected_component": "vm-worker-08",
+      "expected_cause": "CPU saturation on the VM starves the Redis pod running on it."
+    },
+    {
+      "scenario_id": "splitwise_concurrency_sqlite_lock",
+      "description": "The synthetic fixture shows a sharp application write-concurrency surge before SQLite lock errors while VM metrics remain healthy.",
+      "dataset": "splitwise_concurrency_sqlite_lock.jsonl",
+      "input_sha256": "397f38dcdd29e443c24e9a7b1c75fa9addee99304231751e76302ae56a2139d9",
+      "expected_sha256": "09ee7f844bc4790ab614c2454f0ff566f23bba0f09ed65820cc807ab513239fb",
+      "source": "tests/fixtures/synthetic/splitwise_concurrency_sqlite_lock.jsonl",
+      "expected_layer": "application",
+      "expected_component": "splitwise-api",
+      "expected_cause": "Application write concurrency exceeds SQLite single-writer capacity; database lock errors are downstream symptoms."
+    },
+    {
+      "scenario_id": "splitwise_vm_pressure",
+      "description": "VM CPU saturation and resource pressure precede slow database writes and lock errors.",
+      "dataset": "splitwise_vm_pressure.jsonl",
+      "input_sha256": "133165fbf794649791bf176ddc2c433879d1a97c597bb57ff6127b213f60403a",
+      "expected_sha256": "539c6aa93020b8017550aac86631024259a9c75db23b47d8abc7f84fdef3880f",
+      "source": "authored synthetic RootTrace known-fault fixture",
+      "expected_layer": "vm_guest_os",
+      "expected_component": "i-synthetic-vm-pressure",
+      "expected_cause": "VM CPU saturation and low available memory slow SQLite operations; the database lock is a downstream symptom."
+    },
+    {
+      "scenario_id": "splitwise_vm_pressure_db_failure",
+      "description": "The synthetic fixture shows VM CPU-credit and memory pressure before SQLite lock errors.",
+      "dataset": "splitwise_vm_pressure_db_failure.jsonl",
+      "input_sha256": "05700d6c6525e55e8a4f91460f40bfc55f8ec0b90afd6348f7cc4031b2d5486d",
+      "expected_sha256": "882d24d66cd940816df2198b7851fe975fc82899944fe8a2035608251f60ffa6",
+      "source": "tests/fixtures/synthetic/splitwise_vm_pressure_db_failure.jsonl",
+      "expected_layer": "vm_guest_os",
+      "expected_component": "i-synthetic-vm-pressure",
+      "expected_cause": "VM CPU-credit exhaustion and low available memory slow SQLite operations; database lock errors are downstream symptoms."
+    },
+    {
+      "scenario_id": "splitwise_write_concurrency",
+      "description": "SQLite lock errors follow a sharp application write-concurrency increase while the VM remains healthy.",
+      "dataset": "splitwise_write_concurrency.jsonl",
+      "input_sha256": "1cc2880b5e9bc2dd624284a59d41009c7a37c69dffee4f1b19e43262c655c83c",
+      "expected_sha256": "9c09e5ae744ae6f297ca7b6d5905b070c0aceb2399deba949e142bdda3a7f153",
+      "source": "authored synthetic RootTrace known-fault fixture",
+      "expected_layer": "application",
+      "expected_component": "splitwise-api",
+      "expected_cause": "Application write concurrency exceeds SQLite's single-writer capacity; the lock error is reported by the database."
+    },
+    {
+      "scenario_id": "vm_disk_exhaustion",
+      "description": "VM free disk collapses before SQLite writes fail with no-space errors.",
+      "dataset": "vm_disk_exhaustion.jsonl",
+      "input_sha256": "b7283d6eabec9dbed7f1bef00a055bd073d23282af88307ae3cd4d59c47edfe3",
+      "expected_sha256": "376ba86ec6eaaf3f10f6f69af084dd044bbedfbb4e0f6ae9d83f30b930540e13",
+      "source": "authored synthetic RootTrace known-fault fixture",
+      "expected_layer": "vm_guest_os",
+      "expected_component": "i-synthetic-disk-full",
+      "expected_cause": "VM disk exhaustion prevents SQLite from writing; the database failure is a downstream symptom."
+    }
+  ],
+  "roottrace_results": [
+    {
+      "status": "success",
+      "layer": "vm_guest_os",
+      "component": "adservice-7f9",
+      "cause": "The adservice application experienced a MemoryError due to resource exhaustion (insufficient memory allocation for the request load) on the vm adservice-7f9.",
+      "model": "gemini-3.1-flash-lite",
+      "elapsed_seconds": 6.512638958869502,
+      "input_tokens": 4474,
+      "output_tokens": 1746,
+      "failure": null,
+      "raw_output": {
+        "schema_version": "1.0.0",
+        "incident_id": "incident-a2e9d52a6a05a8c39e27408f26447408885a3cce6b4c99c6002c0dc851d420ea",
+        "probable_root_cause": "The adservice application experienced a MemoryError due to resource exhaustion (insufficient memory allocation for the request load) on the vm adservice-7f9.",
+        "root_cause_layer": "vm_guest_os",
+        "root_cause_component": {
+          "schema_version": "1.0.0",
+          "component_id": "adservice-7f9",
+          "kind": "vm",
+          "layer": "vm_guest_os",
+          "name": null
+        },
+        "timeline": [
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2025-04-26T19:20:00Z",
+            "summary": "adservice reports request latency spikes and 5xx errors under high concurrency.",
+            "event_ids": [
+              "event-4ec5a0af771a8976339a01b194192d9270d4cbf08623ac9a35de5017d1d901f8"
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2025-04-26T19:20:15Z",
+            "summary": "adservice crashes with a MemoryError.",
+            "event_ids": [
+              "event-3dd2f94984e666339be99968c329cb32e69e5910a7922070e03aea66e8e1c236"
+            ]
+          }
+        ],
+        "causal_chain": [
+          {
+            "schema_version": "1.0.0",
+            "cause_id": "event-4ec5a0af771a8976339a01b194192d9270d4cbf08623ac9a35de5017d1d901f8",
+            "effect_id": "event-3dd2f94984e666339be99968c329cb32e69e5910a7922070e03aea66e8e1c236",
+            "summary": "High concurrent request load leading to resource depletion and final process failure.",
+            "confidence": {
+              "schema_version": "1.0.0",
+              "score": 0.9,
+              "level": "high"
+            },
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-1",
+                "kind": "event",
+                "reference_id": "event-4ec5a0af771a8976339a01b194192d9270d4cbf08623ac9a35de5017d1d901f8",
+                "description": null,
+                "provenance": null
+              },
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-2",
+                "kind": "event",
+                "reference_id": "event-3dd2f94984e666339be99968c329cb32e69e5910a7922070e03aea66e8e1c236",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "evidence": [
+          {
+            "schema_version": "1.0.0",
+            "evidence_id": "ev-3",
+            "kind": "event",
+            "reference_id": "event-4ec5a0af771a8976339a01b194192d9270d4cbf08623ac9a35de5017d1d901f8",
+            "description": null,
+            "provenance": null
+          },
+          {
+            "schema_version": "1.0.0",
+            "evidence_id": "ev-4",
+            "kind": "event",
+            "reference_id": "event-3dd2f94984e666339be99968c329cb32e69e5910a7922070e03aea66e8e1c236",
+            "description": null,
+            "provenance": null
+          }
+        ],
+        "alternative_hypotheses": [],
+        "remediations": [
+          {
+            "schema_version": "1.0.0",
+            "action": "Implement request queuing or circuit breaking to drop excess traffic when in-flight requests exceed memory capacity.",
+            "kind": "mitigate",
+            "layer": "application",
+            "rationale": "The application experienced memory exhaustion due to high concurrency (max_in_flight=48). Limiting concurrency protects service stability.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-5",
+                "kind": "event",
+                "reference_id": "event-4ec5a0af771a8976339a01b194192d9270d4cbf08623ac9a35de5017d1d901f8",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "action": "Increase memory allocation or scale out the adservice deployment.",
+            "kind": "fix",
+            "layer": "vm_guest_os",
+            "rationale": "The service is failing due to memory starvation under current load levels.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-6",
+                "kind": "event",
+                "reference_id": "event-3dd2f94984e666339be99968c329cb32e69e5910a7922070e03aea66e8e1c236",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "action": "Monitor system memory metrics (resident set size, cache usage) and application heap usage to correlate with request spikes.",
+            "kind": "investigate",
+            "layer": "vm_guest_os",
+            "rationale": "Missing precise memory usage telemetry prevents confirming if the issue is a memory leak or simply insufficient capacity.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-7",
+                "kind": "event",
+                "reference_id": "event-3dd2f94984e666339be99968c329cb32e69e5910a7922070e03aea66e8e1c236",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "confidence": {
+          "schema_version": "1.0.0",
+          "score": 0.85,
+          "level": "high"
+        },
+        "uncertainty": "While the MemoryError on the VM is clear, we lack specific OS-level telemetry (e.g., OOM killer logs or memory usage metrics) to determine if this was a gradual memory leak or a instantaneous spike induced by the load.",
+        "runtime": {
+          "schema_version": "1.0.0",
+          "provider": "cloudrca-gemini",
+          "model": "gemini-3.1-flash-lite",
+          "harness": "jcode",
+          "harness_version": null
+        },
+        "markdown": "# RCA report: incident-a2e9d52a6a05a8c39e27408f26447408885a3cce6b4c99c6002c0dc851d420ea\n\n**Severity:** error\n**Root cause:** The adservice application experienced a MemoryError due to resource exhaustion (insufficient memory allocation for the request load) on the vm adservice-7f9.\n**Root layer:** vm_guest_os\n\n## UTC timeline\n- `2025-04-26T19:20:00Z` — adservice reports request latency spikes and 5xx errors under high concurrency. (event-4ec5a0af771a8976339a01b194192d9270d4cbf08623ac9a35de5017d1d901f8)\n- `2025-04-26T19:20:15Z` — adservice crashes with a MemoryError. (event-3dd2f94984e666339be99968c329cb32e69e5910a7922070e03aea66e8e1c236)\n\n## Causal chain\n- High concurrent request load leading to resource depletion and final process failure. [hypothesis; evidence: event-4ec5a0af771a8976339a01b194192d9270d4cbf08623ac9a35de5017d1d901f8, event-3dd2f94984e666339be99968c329cb32e69e5910a7922070e03aea66e8e1c236]\n\n## Alternatives\n\n## Suggested fixes\n- **mitigate** (application): Implement request queuing or circuit breaking to drop excess traffic when in-flight requests exceed memory capacity. — The application experienced memory exhaustion due to high concurrency (max_in_flight=48). Limiting concurrency protects service stability. [evidence: event-4ec5a0af771a8976339a01b194192d9270d4cbf08623ac9a35de5017d1d901f8]\n- **fix** (vm_guest_os): Increase memory allocation or scale out the adservice deployment. — The service is failing due to memory starvation under current load levels. [evidence: event-3dd2f94984e666339be99968c329cb32e69e5910a7922070e03aea66e8e1c236]\n- **investigate** (vm_guest_os): Monitor system memory metrics (resident set size, cache usage) and application heap usage to correlate with request spikes. — Missing precise memory usage telemetry prevents confirming if the issue is a memory leak or simply insufficient capacity. [evidence: event-3dd2f94984e666339be99968c329cb32e69e5910a7922070e03aea66e8e1c236]\n\n## Evidence\n- [event] event-4ec5a0af771a8976339a01b194192d9270d4cbf08623ac9a35de5017d1d901f8\n- [event] event-3dd2f94984e666339be99968c329cb32e69e5910a7922070e03aea66e8e1c236\n\n## Uncertainty\nWhile the MemoryError on the VM is clear, we lack specific OS-level telemetry (e.g., OOM killer logs or memory usage metrics) to determine if this was a gradual memory leak or a instantaneous spike induced by the load.\n\n## Deployment evidence\n\n    No recent change found\n",
+        "deployment_evidence": {
+          "matches": [],
+          "status": "No recent change found"
+        }
+      }
+    },
+    {
+      "status": "success",
+      "layer": "application",
+      "component": "recommendationservice",
+      "cause": "The recommendationservice container experienced an exit event, leading to a connection error and subsequent high-latency request failures.",
+      "model": "gemini-3.1-flash-lite",
+      "elapsed_seconds": 6.9606213751249015,
+      "input_tokens": 4487,
+      "output_tokens": 1548,
+      "failure": null,
+      "raw_output": {
+        "schema_version": "1.0.0",
+        "incident_id": "incident-925b61f862c30fbfd37b736bffbd6b7d4ad2a048fa0efad2437ecac08151fc29",
+        "probable_root_cause": "The recommendationservice container experienced an exit event, leading to a connection error and subsequent high-latency request failures.",
+        "root_cause_layer": "application",
+        "root_cause_component": {
+          "schema_version": "1.0.0",
+          "component_id": "recommendationservice",
+          "kind": "service",
+          "layer": "application",
+          "name": null
+        },
+        "timeline": [
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2025-04-29T06:18:42Z",
+            "summary": "recommendationservice container exited causing a ConnectionError.",
+            "event_ids": [
+              "event-81a655423474f2d2879a709d823e349195ab5f02c21e8393f7648b9a186af0db"
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2025-04-29T06:19:00Z",
+            "summary": "recommendationservice request summary shows high latency and 5xx errors.",
+            "event_ids": [
+              "event-76a97426539e602b9457543316857c062b132143c6234425358ee01b2e42f518"
+            ]
+          }
+        ],
+        "causal_chain": [
+          {
+            "schema_version": "1.0.0",
+            "cause_id": "event-81a655423474f2d2879a709d823e349195ab5f02c21e8393f7648b9a186af0db",
+            "effect_id": "event-76a97426539e602b9457543316857c062b132143c6234425358ee01b2e42f518",
+            "summary": "The premature exit of the recommendationservice container resulted in subsequent incoming requests timing out and returning 5xx errors.",
+            "confidence": {
+              "schema_version": "1.0.0",
+              "score": 0.85,
+              "level": "high"
+            },
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-1",
+                "kind": "event",
+                "reference_id": "event-81a655423474f2d2879a709d823e349195ab5f02c21e8393f7648b9a186af0db",
+                "description": null,
+                "provenance": null
+              },
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-2",
+                "kind": "event",
+                "reference_id": "event-76a97426539e602b9457543316857c062b132143c6234425358ee01b2e42f518",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "evidence": [
+          {
+            "schema_version": "1.0.0",
+            "evidence_id": "ev-1",
+            "kind": "event",
+            "reference_id": "event-81a655423474f2d2879a709d823e349195ab5f02c21e8393f7648b9a186af0db",
+            "description": null,
+            "provenance": null
+          },
+          {
+            "schema_version": "1.0.0",
+            "evidence_id": "ev-2",
+            "kind": "event",
+            "reference_id": "event-76a97426539e602b9457543316857c062b132143c6234425358ee01b2e42f518",
+            "description": null,
+            "provenance": null
+          }
+        ],
+        "alternative_hypotheses": [],
+        "remediations": [
+          {
+            "schema_version": "1.0.0",
+            "action": "Investigate application logs for the cause of the container exit (e.g., OOMKilled, unhandled exception).",
+            "kind": "investigate",
+            "layer": "application",
+            "rationale": "The container exit is the primary cause of the outage, but logs were not provided to determine why the process exited.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-1",
+                "kind": "event",
+                "reference_id": "event-81a655423474f2d2879a709d823e349195ab5f02c21e8393f7648b9a186af0db",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "action": "Implement liveness and readiness probes with appropriate restart policies.",
+            "kind": "prevent",
+            "layer": "application",
+            "rationale": "Automated recovery would minimize downtime if a similar container exit occurs.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-1",
+                "kind": "event",
+                "reference_id": "event-81a655423474f2d2879a709d823e349195ab5f02c21e8393f7648b9a186af0db",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "confidence": {
+          "schema_version": "1.0.0",
+          "score": 0.8,
+          "level": "high"
+        },
+        "uncertainty": "The root cause of the container exit (e.g., OOM, crash) cannot be determined without access to system or application crash logs.",
+        "runtime": {
+          "schema_version": "1.0.0",
+          "provider": "cloudrca-gemini",
+          "model": "gemini-3.1-flash-lite",
+          "harness": "jcode",
+          "harness_version": null
+        },
+        "markdown": "# RCA report: incident-925b61f862c30fbfd37b736bffbd6b7d4ad2a048fa0efad2437ecac08151fc29\n\n**Severity:** error\n**Root cause:** The recommendationservice container experienced an exit event, leading to a connection error and subsequent high-latency request failures.\n**Root layer:** application\n\n## UTC timeline\n- `2025-04-29T06:18:42Z` — recommendationservice container exited causing a ConnectionError. (event-81a655423474f2d2879a709d823e349195ab5f02c21e8393f7648b9a186af0db)\n- `2025-04-29T06:19:00Z` — recommendationservice request summary shows high latency and 5xx errors. (event-76a97426539e602b9457543316857c062b132143c6234425358ee01b2e42f518)\n\n## Causal chain\n- The premature exit of the recommendationservice container resulted in subsequent incoming requests timing out and returning 5xx errors. [hypothesis; evidence: event-81a655423474f2d2879a709d823e349195ab5f02c21e8393f7648b9a186af0db, event-76a97426539e602b9457543316857c062b132143c6234425358ee01b2e42f518]\n\n## Alternatives\n\n## Suggested fixes\n- **investigate** (application): Investigate application logs for the cause of the container exit (e.g., OOMKilled, unhandled exception). — The container exit is the primary cause of the outage, but logs were not provided to determine why the process exited. [evidence: event-81a655423474f2d2879a709d823e349195ab5f02c21e8393f7648b9a186af0db]\n- **prevent** (application): Implement liveness and readiness probes with appropriate restart policies. — Automated recovery would minimize downtime if a similar container exit occurs. [evidence: event-81a655423474f2d2879a709d823e349195ab5f02c21e8393f7648b9a186af0db]\n\n## Evidence\n- [event] event-81a655423474f2d2879a709d823e349195ab5f02c21e8393f7648b9a186af0db\n- [event] event-76a97426539e602b9457543316857c062b132143c6234425358ee01b2e42f518\n\n## Uncertainty\nThe root cause of the container exit (e.g., OOM, crash) cannot be determined without access to system or application crash logs.\n\n## Deployment evidence\n\n    No recent change found\n",
+        "deployment_evidence": {
+          "matches": [],
+          "status": "No recent change found"
+        }
+      }
+    },
+    {
+      "status": "success",
+      "layer": "database",
+      "component": "splitwise-sqlite",
+      "cause": "The SQLite database file experienced internal structural corruption resulting in a 'database disk image is malformed' error during query execution.",
+      "model": "gemini-3.1-flash-lite",
+      "elapsed_seconds": 317.858463749988,
+      "input_tokens": 19532,
+      "output_tokens": 4777,
+      "failure": null,
+      "raw_output": {
+        "schema_version": "1.0.0",
+        "incident_id": "incident-55e71e2770cd2bbe8420b07697955af3c97729af3e0740f03ef3771d014f168d",
+        "probable_root_cause": "The SQLite database file experienced internal structural corruption resulting in a 'database disk image is malformed' error during query execution.",
+        "root_cause_layer": "database",
+        "root_cause_component": {
+          "schema_version": "1.0.0",
+          "component_id": "splitwise-sqlite",
+          "kind": "database",
+          "layer": "database",
+          "name": null
+        },
+        "timeline": [
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-11-02T13:00:00Z",
+            "summary": "Host system metrics reported healthy status with sufficient resources.",
+            "event_ids": [
+              "event-ccc9a5b996b6aba8648c95bbc86871327557134f6f108301a7de6ec2aaf6ec06"
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-11-02T13:01:00Z",
+            "summary": "Application layer operations remained within normal parameters.",
+            "event_ids": [
+              "event-eab1cdbd1fac16874e75c80d393e88dcf3f2d64d4964a6b447ab4f9a67db79bf"
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-11-02T13:02:00Z",
+            "summary": "Database returned 'database disk image is malformed' error during a SELECT operation.",
+            "event_ids": [
+              "event-4a4b2550400e8e48e33490873533b99c1e2dd4c622ca01a49fe8823ba7038cbd"
+            ]
+          }
+        ],
+        "causal_chain": [
+          {
+            "schema_version": "1.0.0",
+            "cause_id": "event-ccc9a5b996b6aba8648c95bbc86871327557134f6f108301a7de6ec2aaf6ec06",
+            "effect_id": "event-4a4b2550400e8e48e33490873533b99c1e2dd4c622ca01a49fe8823ba7038cbd",
+            "summary": "Underlying storage or system anomaly led to database file corruption as detected by integrity check failure.",
+            "confidence": {
+              "schema_version": "1.0.0",
+              "score": 0.5,
+              "level": "low"
+            },
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "corruption-db-err",
+                "kind": "event",
+                "reference_id": "event-4a4b2550400e8e48e33490873533b99c1e2dd4c622ca01a49fe8823ba7038cbd",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "evidence": [
+          {
+            "schema_version": "1.0.0",
+            "evidence_id": "corruption-database-error",
+            "kind": "event",
+            "reference_id": "event-4a4b2550400e8e48e33490873533b99c1e2dd4c622ca01a49fe8823ba7038cbd",
+            "description": null,
+            "provenance": null
+          }
+        ],
+        "alternative_hypotheses": [
+          {
+            "schema_version": "1.0.0",
+            "summary": "Application-level ungraceful shutdown or process crash during write operation caused filesystem metadata inconsistency.",
+            "layer": "application",
+            "component": null,
+            "confidence": {
+              "schema_version": "1.0.0",
+              "score": 0.4,
+              "level": "low"
+            },
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "app-activity",
+                "kind": "event",
+                "reference_id": "event-eab1cdbd1fac16874e75c80d393e88dcf3f2d64d4964a6b447ab4f9a67db79bf",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "remediations": [
+          {
+            "schema_version": "1.0.0",
+            "action": "Restore database from the most recent known-good backup.",
+            "kind": "mitigate",
+            "layer": "database",
+            "rationale": "The disk image is malformed, preventing read operations; restoration is required for immediate service recovery.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "err-ref",
+                "kind": "event",
+                "reference_id": "event-4a4b2550400e8e48e33490873533b99c1e2dd4c622ca01a49fe8823ba7038cbd",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "action": "Run VACUUM or sqlite3 integrity_check repair utilities.",
+            "kind": "fix",
+            "layer": "database",
+            "rationale": "Necessary to resolve the structural corruption in the SQLite database file.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "err-ref",
+                "kind": "event",
+                "reference_id": "event-4a4b2550400e8e48e33490873533b99c1e2dd4c622ca01a49fe8823ba7038cbd",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "confidence": {
+          "schema_version": "1.0.0",
+          "score": 0.6,
+          "level": "medium"
+        },
+        "uncertainty": "Telemetry is insufficient to distinguish between underlying hardware storage failure and application-side transaction termination issues. Missing: I/O wait metrics and kernel-level filesystem error logs.",
+        "runtime": {
+          "schema_version": "1.0.0",
+          "provider": "cloudrca-gemini",
+          "model": "gemini-3.1-flash-lite",
+          "harness": "jcode",
+          "harness_version": null
+        },
+        "markdown": "# RCA report: incident-55e71e2770cd2bbe8420b07697955af3c97729af3e0740f03ef3771d014f168d\n\n**Severity:** error\n**Root cause:** The SQLite database file experienced internal structural corruption resulting in a 'database disk image is malformed' error during query execution.\n**Root layer:** database\n\n## UTC timeline\n- `2026-11-02T13:00:00Z` — Host system metrics reported healthy status with sufficient resources. (event-ccc9a5b996b6aba8648c95bbc86871327557134f6f108301a7de6ec2aaf6ec06)\n- `2026-11-02T13:01:00Z` — Application layer operations remained within normal parameters. (event-eab1cdbd1fac16874e75c80d393e88dcf3f2d64d4964a6b447ab4f9a67db79bf)\n- `2026-11-02T13:02:00Z` — Database returned 'database disk image is malformed' error during a SELECT operation. (event-4a4b2550400e8e48e33490873533b99c1e2dd4c622ca01a49fe8823ba7038cbd)\n\n## Causal chain\n- Underlying storage or system anomaly led to database file corruption as detected by integrity check failure. [hypothesis; evidence: event-4a4b2550400e8e48e33490873533b99c1e2dd4c622ca01a49fe8823ba7038cbd]\n\n## Alternatives\n- Application-level ungraceful shutdown or process crash during write operation caused filesystem metadata inconsistency. (low)\n\n## Suggested fixes\n- **mitigate** (database): Restore database from the most recent known-good backup. — The disk image is malformed, preventing read operations; restoration is required for immediate service recovery. [evidence: event-4a4b2550400e8e48e33490873533b99c1e2dd4c622ca01a49fe8823ba7038cbd]\n- **fix** (database): Run VACUUM or sqlite3 integrity_check repair utilities. — Necessary to resolve the structural corruption in the SQLite database file. [evidence: event-4a4b2550400e8e48e33490873533b99c1e2dd4c622ca01a49fe8823ba7038cbd]\n\n## Evidence\n- [event] event-4a4b2550400e8e48e33490873533b99c1e2dd4c622ca01a49fe8823ba7038cbd\n\n## Uncertainty\nTelemetry is insufficient to distinguish between underlying hardware storage failure and application-side transaction termination issues. Missing: I/O wait metrics and kernel-level filesystem error logs.\n\n## Deployment evidence\n\n    No recent change found\n",
+        "deployment_evidence": {
+          "matches": [],
+          "status": "No recent change found"
+        }
+      }
+    },
+    {
+      "status": "success",
+      "layer": "application",
+      "component": "orders",
+      "cause": "The orders service is failing due to an inability to connect to the downstream inventory service, which is currently unavailable or misconfigured.",
+      "model": "gemini-3.1-flash-lite",
+      "elapsed_seconds": 71.38238487509079,
+      "input_tokens": 9829,
+      "output_tokens": 2789,
+      "failure": null,
+      "raw_output": {
+        "schema_version": "1.0.0",
+        "incident_id": "incident-02b660285913164224e2ab94df2f03cb0611899abd51911c39f643b398234ea8",
+        "probable_root_cause": "The orders service is failing due to an inability to connect to the downstream inventory service, which is currently unavailable or misconfigured.",
+        "root_cause_layer": "application",
+        "root_cause_component": {
+          "schema_version": "1.0.0",
+          "component_id": "orders",
+          "kind": "service",
+          "layer": "application",
+          "name": "orders"
+        },
+        "timeline": [
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-11-01T12:00:30Z",
+            "summary": "Orders service reports increased latency and 5xx errors.",
+            "event_ids": [
+              "event-5188c9d40349175269747bdfdc0e73c1cf422bd0ea632ea995498875548fa8d6"
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-11-01T12:00:32Z",
+            "summary": "Orders service explicitly logs a ConnectionError indicating the inventory service at 127.0.0.1:8002 is unavailable.",
+            "event_ids": [
+              "event-28f7f13497f66762bf2038d186cd84bc0a4c4c7fdde9bab43f20ec61924eed0c"
+            ]
+          }
+        ],
+        "causal_chain": [
+          {
+            "schema_version": "1.0.0",
+            "cause_id": "orders_dependency_failure",
+            "effect_id": "event-5188c9d40349175269747bdfdc0e73c1cf422bd0ea632ea995498875548fa8d6",
+            "summary": "Orders service experiences high latency and errors because its dependency (inventory service) is unreachable.",
+            "confidence": {
+              "schema_version": "1.0.0",
+              "score": 0.95,
+              "level": "high"
+            },
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-01",
+                "kind": "event",
+                "reference_id": "event-28f7f13497f66762bf2038d186cd84bc0a4c4c7fdde9bab43f20ec61924eed0c",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "evidence": [
+          {
+            "schema_version": "1.0.0",
+            "evidence_id": "ev-01",
+            "kind": "event",
+            "reference_id": "event-28f7f13497f66762bf2038d186cd84bc0a4c4c7fdde9bab43f20ec61924eed0c",
+            "description": null,
+            "provenance": null
+          },
+          {
+            "schema_version": "1.0.0",
+            "evidence_id": "ev-02",
+            "kind": "event",
+            "reference_id": "event-5188c9d40349175269747bdfdc0e73c1cf422bd0ea632ea995498875548fa8d6",
+            "description": null,
+            "provenance": null
+          }
+        ],
+        "alternative_hypotheses": [],
+        "remediations": [
+          {
+            "schema_version": "1.0.0",
+            "action": "Restart the inventory service instance to restore connectivity.",
+            "kind": "mitigate",
+            "layer": "application",
+            "rationale": "The orders service is reporting 'connection refused' to the inventory service; restoring the process is the immediate path to recovery.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-01",
+                "kind": "event",
+                "reference_id": "event-28f7f13497f66762bf2038d186cd84bc0a4c4c7fdde9bab43f20ec61924eed0c",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "action": "Implement circuit breaking in the orders service for the inventory dependency.",
+            "kind": "prevent",
+            "layer": "application",
+            "rationale": "Prevent cascading failures in the orders service when the inventory service is unreachable.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-02",
+                "kind": "event",
+                "reference_id": "event-5188c9d40349175269747bdfdc0e73c1cf422bd0ea632ea995498875548fa8d6",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "confidence": {
+          "schema_version": "1.0.0",
+          "score": 0.9,
+          "level": "high"
+        },
+        "uncertainty": "The evidence does not confirm why the inventory service is down (e.g., process crash, resource exhaustion, or configuration change). Access to inventory service logs is required.",
+        "runtime": {
+          "schema_version": "1.0.0",
+          "provider": "cloudrca-gemini",
+          "model": "gemini-3.1-flash-lite",
+          "harness": "jcode",
+          "harness_version": null
+        },
+        "markdown": "# RCA report: incident-02b660285913164224e2ab94df2f03cb0611899abd51911c39f643b398234ea8\n\n**Severity:** error\n**Root cause:** The orders service is failing due to an inability to connect to the downstream inventory service, which is currently unavailable or misconfigured.\n**Root layer:** application\n\n## UTC timeline\n- `2026-11-01T12:00:30Z` — Orders service reports increased latency and 5xx errors. (event-5188c9d40349175269747bdfdc0e73c1cf422bd0ea632ea995498875548fa8d6)\n- `2026-11-01T12:00:32Z` — Orders service explicitly logs a ConnectionError indicating the inventory service at 127.0.0.1:8002 is unavailable. (event-28f7f13497f66762bf2038d186cd84bc0a4c4c7fdde9bab43f20ec61924eed0c)\n\n## Causal chain\n- Orders service experiences high latency and errors because its dependency (inventory service) is unreachable. [hypothesis; evidence: event-28f7f13497f66762bf2038d186cd84bc0a4c4c7fdde9bab43f20ec61924eed0c]\n\n## Alternatives\n\n## Suggested fixes\n- **mitigate** (application): Restart the inventory service instance to restore connectivity. — The orders service is reporting 'connection refused' to the inventory service; restoring the process is the immediate path to recovery. [evidence: event-28f7f13497f66762bf2038d186cd84bc0a4c4c7fdde9bab43f20ec61924eed0c]\n- **prevent** (application): Implement circuit breaking in the orders service for the inventory dependency. — Prevent cascading failures in the orders service when the inventory service is unreachable. [evidence: event-5188c9d40349175269747bdfdc0e73c1cf422bd0ea632ea995498875548fa8d6]\n\n## Evidence\n- [event] event-28f7f13497f66762bf2038d186cd84bc0a4c4c7fdde9bab43f20ec61924eed0c\n- [event] event-5188c9d40349175269747bdfdc0e73c1cf422bd0ea632ea995498875548fa8d6\n\n## Uncertainty\nThe evidence does not confirm why the inventory service is down (e.g., process crash, resource exhaustion, or configuration change). Access to inventory service logs is required.\n\n## Deployment evidence\n\n    No recent change found\n",
+        "deployment_evidence": {
+          "matches": [],
+          "status": "No recent change found"
+        }
+      }
+    },
+    {
+      "status": "success",
+      "layer": "application",
+      "component": "orders",
+      "cause": "The 'orders' service experienced a TimeoutError due to an unresponsive downstream 'inventory' service call, exacerbated by high in-flight request volume.",
+      "model": "gemini-3.1-flash-lite",
+      "elapsed_seconds": 208.64115595817566,
+      "input_tokens": 4440,
+      "output_tokens": 1624,
+      "failure": null,
+      "raw_output": {
+        "schema_version": "1.0.0",
+        "incident_id": "incident-c10eedc57fbd28531df19b114ff38f3617e5d72d43913b984e1f0c0b4b07f4d1",
+        "probable_root_cause": "The 'orders' service experienced a TimeoutError due to an unresponsive downstream 'inventory' service call, exacerbated by high in-flight request volume.",
+        "root_cause_layer": "application",
+        "root_cause_component": {
+          "schema_version": "1.0.0",
+          "component_id": "orders",
+          "kind": "service",
+          "layer": "application",
+          "name": null
+        },
+        "timeline": [
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-11-02T14:00:30Z",
+            "summary": "Orders service reports 32 requests with 6 5xx errors and p95 latency > 3s.",
+            "event_ids": [
+              "event-a62386abe188d2f1978e9b6465f0943905d071f309403837dec650224685a1d4"
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-11-02T14:00:31Z",
+            "summary": "Orders service logs a TimeoutError for the upstream inventory dependency.",
+            "event_ids": [
+              "event-16dd120ada078629e786b1f10af45bcd41e959a187f36134f96e4a9db63f49e2"
+            ]
+          }
+        ],
+        "causal_chain": [
+          {
+            "schema_version": "1.0.0",
+            "cause_id": "event-16dd120ada078629e786b1f10af45bcd41e959a187f36134f96e4a9db63f49e2",
+            "effect_id": "event-a62386abe188d2f1978e9b6465f0943905d071f309403837dec650224685a1d4",
+            "summary": "The latency and timeouts from the inventory service dependency caused request queuing and 5xx errors in the orders service.",
+            "confidence": {
+              "schema_version": "1.0.0",
+              "score": 0.9,
+              "level": "high"
+            },
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "evidence-001",
+                "kind": "event",
+                "reference_id": "event-16dd120ada078629e786b1f10af45bcd41e959a187f36134f96e4a9db63f49e2",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "evidence": [
+          {
+            "schema_version": "1.0.0",
+            "evidence_id": "evidence-002",
+            "kind": "event",
+            "reference_id": "event-a62386abe188d2f1978e9b6465f0943905d071f309403837dec650224685a1d4",
+            "description": null,
+            "provenance": null
+          },
+          {
+            "schema_version": "1.0.0",
+            "evidence_id": "evidence-003",
+            "kind": "event",
+            "reference_id": "event-16dd120ada078629e786b1f10af45bcd41e959a187f36134f96e4a9db63f49e2",
+            "description": null,
+            "provenance": null
+          }
+        ],
+        "alternative_hypotheses": [
+          {
+            "schema_version": "1.0.0",
+            "summary": "Resource exhaustion on the 'orders-1' VM (e.g., CPU or memory) causing internal processing delays.",
+            "layer": "vm_guest_os",
+            "component": null,
+            "confidence": {
+              "schema_version": "1.0.0",
+              "score": 0.4,
+              "level": "low"
+            },
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "evidence-004",
+                "kind": "event",
+                "reference_id": "event-a62386abe188d2f1978e9b6465f0943905d071f309403837dec650224685a1d4",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "remediations": [
+          {
+            "schema_version": "1.0.0",
+            "action": "Implement circuit breakers on the inventory service client within the orders service.",
+            "kind": "mitigate",
+            "layer": "application",
+            "rationale": "Prevents cascading failures when the inventory service experiences latency, allowing the orders service to degrade gracefully rather than timing out.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "evidence-005",
+                "kind": "event",
+                "reference_id": "event-16dd120ada078629e786b1f10af45bcd41e959a187f36134f96e4a9db63f49e2",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "action": "Enable distributed tracing and telemetry collection for the inventory service.",
+            "kind": "investigate",
+            "layer": "application",
+            "rationale": "Missing telemetry for the inventory service prevents root cause analysis of why the upstream calls timed out.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "evidence-006",
+                "kind": "event",
+                "reference_id": "event-16dd120ada078629e786b1f10af45bcd41e959a187f36134f96e4a9db63f49e2",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "confidence": {
+          "schema_version": "1.0.0",
+          "score": 0.85,
+          "level": "high"
+        },
+        "uncertainty": "The cause of the inventory service's latency is unknown due to a lack of telemetry from that service. We cannot confirm if it was resource contention or a downstream failure.",
+        "runtime": {
+          "schema_version": "1.0.0",
+          "provider": "cloudrca-gemini",
+          "model": "gemini-3.1-flash-lite",
+          "harness": "jcode",
+          "harness_version": null
+        },
+        "markdown": "# RCA report: incident-c10eedc57fbd28531df19b114ff38f3617e5d72d43913b984e1f0c0b4b07f4d1\n\n**Severity:** error\n**Root cause:** The 'orders' service experienced a TimeoutError due to an unresponsive downstream 'inventory' service call, exacerbated by high in-flight request volume.\n**Root layer:** application\n\n## UTC timeline\n- `2026-11-02T14:00:30Z` — Orders service reports 32 requests with 6 5xx errors and p95 latency > 3s. (event-a62386abe188d2f1978e9b6465f0943905d071f309403837dec650224685a1d4)\n- `2026-11-02T14:00:31Z` — Orders service logs a TimeoutError for the upstream inventory dependency. (event-16dd120ada078629e786b1f10af45bcd41e959a187f36134f96e4a9db63f49e2)\n\n## Causal chain\n- The latency and timeouts from the inventory service dependency caused request queuing and 5xx errors in the orders service. [hypothesis; evidence: event-16dd120ada078629e786b1f10af45bcd41e959a187f36134f96e4a9db63f49e2]\n\n## Alternatives\n- Resource exhaustion on the 'orders-1' VM (e.g., CPU or memory) causing internal processing delays. (low)\n\n## Suggested fixes\n- **mitigate** (application): Implement circuit breakers on the inventory service client within the orders service. — Prevents cascading failures when the inventory service experiences latency, allowing the orders service to degrade gracefully rather than timing out. [evidence: event-16dd120ada078629e786b1f10af45bcd41e959a187f36134f96e4a9db63f49e2]\n- **investigate** (application): Enable distributed tracing and telemetry collection for the inventory service. — Missing telemetry for the inventory service prevents root cause analysis of why the upstream calls timed out. [evidence: event-16dd120ada078629e786b1f10af45bcd41e959a187f36134f96e4a9db63f49e2]\n\n## Evidence\n- [event] event-a62386abe188d2f1978e9b6465f0943905d071f309403837dec650224685a1d4\n- [event] event-16dd120ada078629e786b1f10af45bcd41e959a187f36134f96e4a9db63f49e2\n\n## Uncertainty\nThe cause of the inventory service's latency is unknown due to a lack of telemetry from that service. We cannot confirm if it was resource contention or a downstream failure.\n\n## Deployment evidence\n\n    No recent change found\n",
+        "deployment_evidence": {
+          "matches": [],
+          "status": "No recent change found"
+        }
+      }
+    },
+    {
+      "status": "success",
+      "layer": "application",
+      "component": "inventory",
+      "cause": "The inventory application exhausted its database connection pool due to sustained high latency in database operations, causing subsequent requests to time out while waiting for an available connection.",
+      "model": "gemini-3.1-flash-lite",
+      "elapsed_seconds": 6.728492457885295,
+      "input_tokens": 5175,
+      "output_tokens": 1709,
+      "failure": null,
+      "raw_output": {
+        "schema_version": "1.0.0",
+        "incident_id": "incident-e577ae56722ee5f39b9666acf32dcad373a4f2350c8652e6f0952b07f481dd99",
+        "probable_root_cause": "The inventory application exhausted its database connection pool due to sustained high latency in database operations, causing subsequent requests to time out while waiting for an available connection.",
+        "root_cause_layer": "application",
+        "root_cause_component": {
+          "schema_version": "1.0.0",
+          "component_id": "inventory",
+          "kind": "service",
+          "layer": "application",
+          "name": null
+        },
+        "timeline": [
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-11-03T17:00:20Z",
+            "summary": "Inventory service reports database connection pool is fully saturated (0 available connections).",
+            "event_ids": [
+              "event-ff11073cf79751f33ea77e50b0b8d472e4058e58aa37e0dadf21f64ce0167737"
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-11-03T17:00:30Z",
+            "summary": "Inventory service reports significant request latency, with database interactions reaching 1s per operation.",
+            "event_ids": [
+              "event-e13202d03322e13d01e2ebc1e62d5c2844b9907c3886afc109e96b06f4d9678c"
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-11-03T17:00:31Z",
+            "summary": "Application begins failing requests with DatabasePoolExhausted error due to acquisition timeouts.",
+            "event_ids": [
+              "event-25b24619bff0df0aa0f0feec32b6121209316af10914a40cbf3905b79315fe2a"
+            ]
+          }
+        ],
+        "causal_chain": [
+          {
+            "schema_version": "1.0.0",
+            "cause_id": "event-e13202d03322e13d01e2ebc1e62d5c2844b9907c3886afc109e96b06f4d9678c",
+            "effect_id": "event-25b24619bff0df0aa0f0feec32b6121209316af10914a40cbf3905b79315fe2a",
+            "summary": "High database interaction latency led to connection pool exhaustion, causing request timeouts.",
+            "confidence": {
+              "schema_version": "1.0.0",
+              "score": 0.95,
+              "level": "high"
+            },
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-01",
+                "kind": "event",
+                "reference_id": "event-e13202d03322e13d01e2ebc1e62d5c2844b9907c3886afc109e96b06f4d9678c",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "evidence": [
+          {
+            "schema_version": "1.0.0",
+            "evidence_id": "ev-02",
+            "kind": "event",
+            "reference_id": "event-ff11073cf79751f33ea77e50b0b8d472e4058e58aa37e0dadf21f64ce0167737",
+            "description": null,
+            "provenance": null
+          },
+          {
+            "schema_version": "1.0.0",
+            "evidence_id": "ev-03",
+            "kind": "event",
+            "reference_id": "event-e13202d03322e13d01e2ebc1e62d5c2844b9907c3886afc109e96b06f4d9678c",
+            "description": null,
+            "provenance": null
+          },
+          {
+            "schema_version": "1.0.0",
+            "evidence_id": "ev-04",
+            "kind": "event",
+            "reference_id": "event-25b24619bff0df0aa0f0feec32b6121209316af10914a40cbf3905b79315fe2a",
+            "description": null,
+            "provenance": null
+          }
+        ],
+        "alternative_hypotheses": [],
+        "remediations": [
+          {
+            "schema_version": "1.0.0",
+            "action": "Increase the database connection pool size configuration for the inventory service.",
+            "kind": "mitigate",
+            "layer": "application",
+            "rationale": "The pool size of 5 is insufficient for current request volume when database latency is high, as evidenced by total checkout at 17:00:20.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-mitigate",
+                "kind": "event",
+                "reference_id": "event-ff11073cf79751f33ea77e50b0b8d472e4058e58aa37e0dadf21f64ce0167737",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "action": "Investigate database performance metrics and slow query logs for microservices-lab-sqlite.",
+            "kind": "investigate",
+            "layer": "database",
+            "rationale": "High database latency (max_db_ms=1002) is the root cause of the application-level pool exhaustion. Telemetry is required to determine if the DB is under-provisioned or experiencing locking contention.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-investigate",
+                "kind": "event",
+                "reference_id": "event-e13202d03322e13d01e2ebc1e62d5c2844b9907c3886afc109e96b06f4d9678c",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "confidence": {
+          "schema_version": "1.0.0",
+          "score": 0.85,
+          "level": "high"
+        },
+        "uncertainty": "While application symptoms are clear, we lack direct database-layer metrics (e.g., query execution time, disk I/O wait) to confirm if the 1s latency is due to database load or network transit.",
+        "runtime": {
+          "schema_version": "1.0.0",
+          "provider": "cloudrca-gemini",
+          "model": "gemini-3.1-flash-lite",
+          "harness": "jcode",
+          "harness_version": null
+        },
+        "markdown": "# RCA report: incident-e577ae56722ee5f39b9666acf32dcad373a4f2350c8652e6f0952b07f481dd99\n\n**Severity:** error\n**Root cause:** The inventory application exhausted its database connection pool due to sustained high latency in database operations, causing subsequent requests to time out while waiting for an available connection.\n**Root layer:** application\n\n## UTC timeline\n- `2026-11-03T17:00:20Z` — Inventory service reports database connection pool is fully saturated (0 available connections). (event-ff11073cf79751f33ea77e50b0b8d472e4058e58aa37e0dadf21f64ce0167737)\n- `2026-11-03T17:00:30Z` — Inventory service reports significant request latency, with database interactions reaching 1s per operation. (event-e13202d03322e13d01e2ebc1e62d5c2844b9907c3886afc109e96b06f4d9678c)\n- `2026-11-03T17:00:31Z` — Application begins failing requests with DatabasePoolExhausted error due to acquisition timeouts. (event-25b24619bff0df0aa0f0feec32b6121209316af10914a40cbf3905b79315fe2a)\n\n## Causal chain\n- High database interaction latency led to connection pool exhaustion, causing request timeouts. [hypothesis; evidence: event-e13202d03322e13d01e2ebc1e62d5c2844b9907c3886afc109e96b06f4d9678c]\n\n## Alternatives\n\n## Suggested fixes\n- **mitigate** (application): Increase the database connection pool size configuration for the inventory service. — The pool size of 5 is insufficient for current request volume when database latency is high, as evidenced by total checkout at 17:00:20. [evidence: event-ff11073cf79751f33ea77e50b0b8d472e4058e58aa37e0dadf21f64ce0167737]\n- **investigate** (database): Investigate database performance metrics and slow query logs for microservices-lab-sqlite. — High database latency (max_db_ms=1002) is the root cause of the application-level pool exhaustion. Telemetry is required to determine if the DB is under-provisioned or experiencing locking contention. [evidence: event-e13202d03322e13d01e2ebc1e62d5c2844b9907c3886afc109e96b06f4d9678c]\n\n## Evidence\n- [event] event-ff11073cf79751f33ea77e50b0b8d472e4058e58aa37e0dadf21f64ce0167737\n- [event] event-e13202d03322e13d01e2ebc1e62d5c2844b9907c3886afc109e96b06f4d9678c\n- [event] event-25b24619bff0df0aa0f0feec32b6121209316af10914a40cbf3905b79315fe2a\n\n## Uncertainty\nWhile application symptoms are clear, we lack direct database-layer metrics (e.g., query execution time, disk I/O wait) to confirm if the 1s latency is due to database load or network transit.\n\n## Deployment evidence\n\n    No recent change found\n",
+        "deployment_evidence": {
+          "matches": [],
+          "status": "No recent change found"
+        }
+      }
+    },
+    {
+      "status": "success",
+      "layer": "application",
+      "component": "gateway",
+      "cause": "The 'gateway' service experienced a critical failure due to the 'orders' service becoming unreachable at 13:00:31, leading to cascading request latency and 5xx errors.",
+      "model": "gemini-3.1-flash-lite",
+      "elapsed_seconds": 14.263928625034168,
+      "input_tokens": 10856,
+      "output_tokens": 3686,
+      "failure": null,
+      "raw_output": {
+        "schema_version": "1.0.0",
+        "incident_id": "incident-51b344e5a3e7cebcde88c52be8a10ccd807d6418bd1c5add9df352958c41672e",
+        "probable_root_cause": "The 'gateway' service experienced a critical failure due to the 'orders' service becoming unreachable at 13:00:31, leading to cascading request latency and 5xx errors.",
+        "root_cause_layer": "application",
+        "root_cause_component": {
+          "schema_version": "1.0.0",
+          "component_id": "gateway",
+          "kind": "service",
+          "layer": "application",
+          "name": "gateway"
+        },
+        "timeline": [
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-11-01T13:00:00Z",
+            "summary": "Gateway service operating within normal parameters.",
+            "event_ids": [
+              "event-e131e5eeee677ddf94c59beead1e275cc87affb46e351393d67ed243ab8d6de8"
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-11-01T13:00:31Z",
+            "summary": "Gateway reported a ConnectionError while attempting to reach the orders service.",
+            "event_ids": [
+              "event-d6db8037571cbcf27acccafcc2ec43c931a30dabb363983ed9ecb785066a97ef"
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-11-01T13:01:00Z",
+            "summary": "Gateway performance degraded with high p95 latency and 5xx errors.",
+            "event_ids": [
+              "event-32c90770c2e59b369777d7983f2ffd968d18bf2f39f60a13d815144ab786b142"
+            ]
+          }
+        ],
+        "causal_chain": [
+          {
+            "schema_version": "1.0.0",
+            "cause_id": "event-d6db8037571cbcf27acccafcc2ec43c931a30dabb363983ed9ecb785066a97ef",
+            "effect_id": "event-32c90770c2e59b369777d7983f2ffd968d18bf2f39f60a13d815144ab786b142",
+            "summary": "Connection refusal from the upstream orders service caused request queuing and error spikes in the gateway.",
+            "confidence": {
+              "schema_version": "1.0.0",
+              "score": 0.95,
+              "level": "high"
+            },
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-01",
+                "kind": "event",
+                "reference_id": "event-d6db8037571cbcf27acccafcc2ec43c931a30dabb363983ed9ecb785066a97ef",
+                "description": null,
+                "provenance": null
+              },
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-02",
+                "kind": "event",
+                "reference_id": "event-32c90770c2e59b369777d7983f2ffd968d18bf2f39f60a13d815144ab786b142",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "evidence": [
+          {
+            "schema_version": "1.0.0",
+            "evidence_id": "ev-ref-1",
+            "kind": "event",
+            "reference_id": "event-d6db8037571cbcf27acccafcc2ec43c931a30dabb363983ed9ecb785066a97ef",
+            "description": null,
+            "provenance": null
+          },
+          {
+            "schema_version": "1.0.0",
+            "evidence_id": "ev-ref-2",
+            "kind": "event",
+            "reference_id": "event-32c90770c2e59b369777d7983f2ffd968d18bf2f39f60a13d815144ab786b142",
+            "description": null,
+            "provenance": null
+          }
+        ],
+        "alternative_hypotheses": [
+          {
+            "schema_version": "1.0.0",
+            "summary": "Gateway resource exhaustion (e.g. CPU/Memory) causing inability to open new connections.",
+            "layer": "application",
+            "component": null,
+            "confidence": {
+              "schema_version": "1.0.0",
+              "score": 0.3,
+              "level": "low"
+            },
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-alt-1",
+                "kind": "event",
+                "reference_id": "event-32c90770c2e59b369777d7983f2ffd968d18bf2f39f60a13d815144ab786b142",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "remediations": [
+          {
+            "schema_version": "1.0.0",
+            "action": "Implement circuit breaker pattern on the gateway service to fail fast when downstream services are unreachable.",
+            "kind": "mitigate",
+            "layer": "application",
+            "rationale": "The gateway continued attempting requests while the downstream service was unavailable, leading to resource exhaustion.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-rem-1",
+                "kind": "event",
+                "reference_id": "event-32c90770c2e59b369777d7983f2ffd968d18bf2f39f60a13d815144ab786b142",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "action": "Investigate root cause of orders service unavailability at 13:00:31.",
+            "kind": "investigate",
+            "layer": "application",
+            "rationale": "The logs confirm the gateway could not connect, but the reason for the orders service failure is unknown.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-rem-2",
+                "kind": "event",
+                "reference_id": "event-d6db8037571cbcf27acccafcc2ec43c931a30dabb363983ed9ecb785066a97ef",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "confidence": {
+          "schema_version": "1.0.0",
+          "score": 0.9,
+          "level": "high"
+        },
+        "uncertainty": "The evidence does not contain logs or telemetry from the 'orders' service, leaving the specific cause of its unavailability unverified.",
+        "runtime": {
+          "schema_version": "1.0.0",
+          "provider": "cloudrca-gemini",
+          "model": "gemini-3.1-flash-lite",
+          "harness": "jcode",
+          "harness_version": null
+        },
+        "markdown": "# RCA report: incident-51b344e5a3e7cebcde88c52be8a10ccd807d6418bd1c5add9df352958c41672e\n\n**Severity:** error\n**Root cause:** The 'gateway' service experienced a critical failure due to the 'orders' service becoming unreachable at 13:00:31, leading to cascading request latency and 5xx errors.\n**Root layer:** application\n\n## UTC timeline\n- `2026-11-01T13:00:00Z` — Gateway service operating within normal parameters. (event-e131e5eeee677ddf94c59beead1e275cc87affb46e351393d67ed243ab8d6de8)\n- `2026-11-01T13:00:31Z` — Gateway reported a ConnectionError while attempting to reach the orders service. (event-d6db8037571cbcf27acccafcc2ec43c931a30dabb363983ed9ecb785066a97ef)\n- `2026-11-01T13:01:00Z` — Gateway performance degraded with high p95 latency and 5xx errors. (event-32c90770c2e59b369777d7983f2ffd968d18bf2f39f60a13d815144ab786b142)\n\n## Causal chain\n- Connection refusal from the upstream orders service caused request queuing and error spikes in the gateway. [hypothesis; evidence: event-d6db8037571cbcf27acccafcc2ec43c931a30dabb363983ed9ecb785066a97ef, event-32c90770c2e59b369777d7983f2ffd968d18bf2f39f60a13d815144ab786b142]\n\n## Alternatives\n- Gateway resource exhaustion (e.g. CPU/Memory) causing inability to open new connections. (low)\n\n## Suggested fixes\n- **mitigate** (application): Implement circuit breaker pattern on the gateway service to fail fast when downstream services are unreachable. — The gateway continued attempting requests while the downstream service was unavailable, leading to resource exhaustion. [evidence: event-32c90770c2e59b369777d7983f2ffd968d18bf2f39f60a13d815144ab786b142]\n- **investigate** (application): Investigate root cause of orders service unavailability at 13:00:31. — The logs confirm the gateway could not connect, but the reason for the orders service failure is unknown. [evidence: event-d6db8037571cbcf27acccafcc2ec43c931a30dabb363983ed9ecb785066a97ef]\n\n## Evidence\n- [event] event-d6db8037571cbcf27acccafcc2ec43c931a30dabb363983ed9ecb785066a97ef\n- [event] event-32c90770c2e59b369777d7983f2ffd968d18bf2f39f60a13d815144ab786b142\n\n## Uncertainty\nThe evidence does not contain logs or telemetry from the 'orders' service, leaving the specific cause of its unavailability unverified.\n\n## Deployment evidence\n\n    No recent change found\n",
+        "deployment_evidence": {
+          "matches": [],
+          "status": "No recent change found"
+        }
+      }
+    },
+    {
+      "status": "success",
+      "layer": "application",
+      "component": "gateway",
+      "cause": "The gateway service experienced request timeouts when communicating with the downstream 'orders' service, likely due to latency or availability issues in the orders service layer.",
+      "model": "gemini-3.1-flash-lite",
+      "elapsed_seconds": 7.367150041973218,
+      "input_tokens": 4420,
+      "output_tokens": 1538,
+      "failure": null,
+      "raw_output": {
+        "schema_version": "1.0.0",
+        "incident_id": "incident-c4111cd67f5ab4fbd1dbc7ad0ad3e66eadfac1e541f6dadfab3ec607cb43d348",
+        "probable_root_cause": "The gateway service experienced request timeouts when communicating with the downstream 'orders' service, likely due to latency or availability issues in the orders service layer.",
+        "root_cause_layer": "application",
+        "root_cause_component": {
+          "schema_version": "1.0.0",
+          "component_id": "gateway",
+          "kind": "service",
+          "layer": "application",
+          "name": null
+        },
+        "timeline": [
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-11-02T15:00:30Z",
+            "summary": "Gateway reports high request latency (p95 5010ms) and increased 5xx errors.",
+            "event_ids": [
+              "event-7e4f58d1f85be2f2c4e3bdd37d2b8d1f8afcc7671a0c5806d25f3dc726a36bfa"
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-11-02T15:00:32Z",
+            "summary": "Gateway logs TimeoutError while attempting to connect to the 'orders' service.",
+            "event_ids": [
+              "event-3400c173984447c33a5305607aa51d97d0b1b1021b9818dd76d082126a6f103c"
+            ]
+          }
+        ],
+        "causal_chain": [
+          {
+            "schema_version": "1.0.0",
+            "cause_id": "event-7e4f58d1f85be2f2c4e3bdd37d2b8d1f8afcc7671a0c5806d25f3dc726a36bfa",
+            "effect_id": "event-3400c173984447c33a5305607aa51d97d0b1b1021b9818dd76d082126a6f103c",
+            "summary": "Persistent latency in upstream requests led to specific TimeoutErrors when the gateway exceeded its configured request threshold.",
+            "confidence": {
+              "schema_version": "1.0.0",
+              "score": 0.8,
+              "level": "medium"
+            },
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-01",
+                "kind": "event",
+                "reference_id": "event-7e4f58d1f85be2f2c4e3bdd37d2b8d1f8afcc7671a0c5806d25f3dc726a36bfa",
+                "description": null,
+                "provenance": null
+              },
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-02",
+                "kind": "event",
+                "reference_id": "event-3400c173984447c33a5305607aa51d97d0b1b1021b9818dd76d082126a6f103c",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "evidence": [
+          {
+            "schema_version": "1.0.0",
+            "evidence_id": "ev-01",
+            "kind": "event",
+            "reference_id": "event-7e4f58d1f85be2f2c4e3bdd37d2b8d1f8afcc7671a0c5806d25f3dc726a36bfa",
+            "description": null,
+            "provenance": null
+          },
+          {
+            "schema_version": "1.0.0",
+            "evidence_id": "ev-02",
+            "kind": "event",
+            "reference_id": "event-3400c173984447c33a5305607aa51d97d0b1b1021b9818dd76d082126a6f103c",
+            "description": null,
+            "provenance": null
+          }
+        ],
+        "alternative_hypotheses": [],
+        "remediations": [
+          {
+            "schema_version": "1.0.0",
+            "action": "Investigate 'orders' service logs and health metrics during the incident window.",
+            "kind": "investigate",
+            "layer": "application",
+            "rationale": "The gateway timed out while waiting for the 'orders' service. We need to confirm if 'orders' was experiencing high load or internal errors.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-02",
+                "kind": "event",
+                "reference_id": "event-3400c173984447c33a5305607aa51d97d0b1b1021b9818dd76d082126a6f103c",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "action": "Increase timeout duration or implement circuit breakers in the gateway configuration.",
+            "kind": "mitigate",
+            "layer": "application",
+            "rationale": "The current 5s timeout is being triggered by elevated latency. A circuit breaker would prevent cascading failures.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-01",
+                "kind": "event",
+                "reference_id": "event-7e4f58d1f85be2f2c4e3bdd37d2b8d1f8afcc7671a0c5806d25f3dc726a36bfa",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "confidence": {
+          "schema_version": "1.0.0",
+          "score": 0.7,
+          "level": "medium"
+        },
+        "uncertainty": "The evidence shows the gateway error but lacks logs or metrics from the 'orders' service, making it impossible to determine if the latency originated there or from networking bottlenecks between services.",
+        "runtime": {
+          "schema_version": "1.0.0",
+          "provider": "cloudrca-gemini",
+          "model": "gemini-3.1-flash-lite",
+          "harness": "jcode",
+          "harness_version": null
+        },
+        "markdown": "# RCA report: incident-c4111cd67f5ab4fbd1dbc7ad0ad3e66eadfac1e541f6dadfab3ec607cb43d348\n\n**Severity:** error\n**Root cause:** The gateway service experienced request timeouts when communicating with the downstream 'orders' service, likely due to latency or availability issues in the orders service layer.\n**Root layer:** application\n\n## UTC timeline\n- `2026-11-02T15:00:30Z` — Gateway reports high request latency (p95 5010ms) and increased 5xx errors. (event-7e4f58d1f85be2f2c4e3bdd37d2b8d1f8afcc7671a0c5806d25f3dc726a36bfa)\n- `2026-11-02T15:00:32Z` — Gateway logs TimeoutError while attempting to connect to the 'orders' service. (event-3400c173984447c33a5305607aa51d97d0b1b1021b9818dd76d082126a6f103c)\n\n## Causal chain\n- Persistent latency in upstream requests led to specific TimeoutErrors when the gateway exceeded its configured request threshold. [hypothesis; evidence: event-7e4f58d1f85be2f2c4e3bdd37d2b8d1f8afcc7671a0c5806d25f3dc726a36bfa, event-3400c173984447c33a5305607aa51d97d0b1b1021b9818dd76d082126a6f103c]\n\n## Alternatives\n\n## Suggested fixes\n- **investigate** (application): Investigate 'orders' service logs and health metrics during the incident window. — The gateway timed out while waiting for the 'orders' service. We need to confirm if 'orders' was experiencing high load or internal errors. [evidence: event-3400c173984447c33a5305607aa51d97d0b1b1021b9818dd76d082126a6f103c]\n- **mitigate** (application): Increase timeout duration or implement circuit breakers in the gateway configuration. — The current 5s timeout is being triggered by elevated latency. A circuit breaker would prevent cascading failures. [evidence: event-7e4f58d1f85be2f2c4e3bdd37d2b8d1f8afcc7671a0c5806d25f3dc726a36bfa]\n\n## Evidence\n- [event] event-7e4f58d1f85be2f2c4e3bdd37d2b8d1f8afcc7671a0c5806d25f3dc726a36bfa\n- [event] event-3400c173984447c33a5305607aa51d97d0b1b1021b9818dd76d082126a6f103c\n\n## Uncertainty\nThe evidence shows the gateway error but lacks logs or metrics from the 'orders' service, making it impossible to determine if the latency originated there or from networking bottlenecks between services.\n\n## Deployment evidence\n\n    No recent change found\n",
+        "deployment_evidence": {
+          "matches": [],
+          "status": "No recent change found"
+        }
+      }
+    },
+    {
+      "status": "success",
+      "layer": "application",
+      "component": "orders",
+      "cause": "The 'orders' service database connection pool (size 5) was fully exhausted due to long-running database transactions (max_db_ms=1004), causing subsequent requests to fail with DatabasePoolExhausted errors.",
+      "model": "gemini-3.1-flash-lite",
+      "elapsed_seconds": 7.605266167083755,
+      "input_tokens": 5186,
+      "output_tokens": 2104,
+      "failure": null,
+      "raw_output": {
+        "schema_version": "1.0.0",
+        "incident_id": "incident-1c5061ad4ba26523f02a6063052442cdfdcfcc88f7bba8889fd755c7f641e576",
+        "probable_root_cause": "The 'orders' service database connection pool (size 5) was fully exhausted due to long-running database transactions (max_db_ms=1004), causing subsequent requests to fail with DatabasePoolExhausted errors.",
+        "root_cause_layer": "application",
+        "root_cause_component": {
+          "schema_version": "1.0.0",
+          "component_id": "orders",
+          "kind": "service",
+          "layer": "application",
+          "name": null
+        },
+        "timeline": [
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-11-03T16:00:20Z",
+            "summary": "The 'orders' service reports its database connection pool is fully saturated with 5/5 connections checked out.",
+            "event_ids": [
+              "event-0673ec5f2ce886a8e3d9c42605d9b3c74758ce19a000c9248d1899b142cf001f"
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-11-03T16:00:30Z",
+            "summary": "The 'orders' service experiences latency, with maximum database operation time reaching ~1 second, impacting request processing.",
+            "event_ids": [
+              "event-892447576612f3f20f9309d70ee7e86e1cdd2f70d896dc7c73e39b942530944f"
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-11-03T16:00:31Z",
+            "summary": "The 'orders' service reports DatabasePoolExhausted errors due to the lack of available connections.",
+            "event_ids": [
+              "event-46f838b02f2934b01528139bc9040c902c356cab6bcbd71ca268d5d340df84b4"
+            ]
+          }
+        ],
+        "causal_chain": [
+          {
+            "schema_version": "1.0.0",
+            "cause_id": "event-0673ec5f2ce886a8e3d9c42605d9b3c74758ce19a000c9248d1899b142cf001f",
+            "effect_id": "event-892447576612f3f20f9309d70ee7e86e1cdd2f70d896dc7c73e39b942530944f",
+            "summary": "Saturation of the connection pool caused requests to wait for available connections, increasing request latency.",
+            "confidence": {
+              "schema_version": "1.0.0",
+              "score": 0.9,
+              "level": "high"
+            },
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-01",
+                "kind": "event",
+                "reference_id": "event-0673ec5f2ce886a8e3d9c42605d9b3c74758ce19a000c9248d1899b142cf001f",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "cause_id": "event-892447576612f3f20f9309d70ee7e86e1cdd2f70d896dc7c73e39b942530944f",
+            "effect_id": "event-46f838b02f2934b01528139bc9040c902c356cab6bcbd71ca268d5d340df84b4",
+            "summary": "Persistent latency and pool saturation led to connection acquisition timeouts.",
+            "confidence": {
+              "schema_version": "1.0.0",
+              "score": 0.95,
+              "level": "high"
+            },
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-02",
+                "kind": "event",
+                "reference_id": "event-46f838b02f2934b01528139bc9040c902c356cab6bcbd71ca268d5d340df84b4",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "evidence": [
+          {
+            "schema_version": "1.0.0",
+            "evidence_id": "ev-01",
+            "kind": "event",
+            "reference_id": "event-0673ec5f2ce886a8e3d9c42605d9b3c74758ce19a000c9248d1899b142cf001f",
+            "description": null,
+            "provenance": null
+          },
+          {
+            "schema_version": "1.0.0",
+            "evidence_id": "ev-02",
+            "kind": "event",
+            "reference_id": "event-892447576612f3f20f9309d70ee7e86e1cdd2f70d896dc7c73e39b942530944f",
+            "description": null,
+            "provenance": null
+          },
+          {
+            "schema_version": "1.0.0",
+            "evidence_id": "ev-03",
+            "kind": "event",
+            "reference_id": "event-46f838b02f2934b01528139bc9040c902c356cab6bcbd71ca268d5d340df84b4",
+            "description": null,
+            "provenance": null
+          }
+        ],
+        "alternative_hypotheses": [],
+        "remediations": [
+          {
+            "schema_version": "1.0.0",
+            "action": "Increase the database connection pool size for the 'orders' service.",
+            "kind": "mitigate",
+            "layer": "application",
+            "rationale": "The current pool size of 5 is insufficient for the observed request concurrency, leading to starvation.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-01",
+                "kind": "event",
+                "reference_id": "event-0673ec5f2ce886a8e3d9c42605d9b3c74758ce19a000c9248d1899b142cf001f",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "action": "Investigate and optimize long-running database queries to reduce hold time per connection.",
+            "kind": "fix",
+            "layer": "application",
+            "rationale": "Max DB duration of ~1s suggests inefficient queries are holding connections open, causing pool exhaustion.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-02",
+                "kind": "event",
+                "reference_id": "event-892447576612f3f20f9309d70ee7e86e1cdd2f70d896dc7c73e39b942530944f",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "action": "Implement request timeouts and circuit breaking on database access layers.",
+            "kind": "prevent",
+            "layer": "application",
+            "rationale": "Prevents cascading failures when database latency increases.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-03",
+                "kind": "event",
+                "reference_id": "event-46f838b02f2934b01528139bc9040c902c356cab6bcbd71ca268d5d340df84b4",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "confidence": {
+          "schema_version": "1.0.0",
+          "score": 0.9,
+          "level": "high"
+        },
+        "uncertainty": null,
+        "runtime": {
+          "schema_version": "1.0.0",
+          "provider": "cloudrca-gemini",
+          "model": "gemini-3.1-flash-lite",
+          "harness": "jcode",
+          "harness_version": null
+        },
+        "markdown": "# RCA report: incident-1c5061ad4ba26523f02a6063052442cdfdcfcc88f7bba8889fd755c7f641e576\n\n**Severity:** error\n**Root cause:** The 'orders' service database connection pool (size 5) was fully exhausted due to long-running database transactions (max_db_ms=1004), causing subsequent requests to fail with DatabasePoolExhausted errors.\n**Root layer:** application\n\n## UTC timeline\n- `2026-11-03T16:00:20Z` — The 'orders' service reports its database connection pool is fully saturated with 5/5 connections checked out. (event-0673ec5f2ce886a8e3d9c42605d9b3c74758ce19a000c9248d1899b142cf001f)\n- `2026-11-03T16:00:30Z` — The 'orders' service experiences latency, with maximum database operation time reaching ~1 second, impacting request processing. (event-892447576612f3f20f9309d70ee7e86e1cdd2f70d896dc7c73e39b942530944f)\n- `2026-11-03T16:00:31Z` — The 'orders' service reports DatabasePoolExhausted errors due to the lack of available connections. (event-46f838b02f2934b01528139bc9040c902c356cab6bcbd71ca268d5d340df84b4)\n\n## Causal chain\n- Saturation of the connection pool caused requests to wait for available connections, increasing request latency. [hypothesis; evidence: event-0673ec5f2ce886a8e3d9c42605d9b3c74758ce19a000c9248d1899b142cf001f]\n- Persistent latency and pool saturation led to connection acquisition timeouts. [hypothesis; evidence: event-46f838b02f2934b01528139bc9040c902c356cab6bcbd71ca268d5d340df84b4]\n\n## Alternatives\n\n## Suggested fixes\n- **mitigate** (application): Increase the database connection pool size for the 'orders' service. — The current pool size of 5 is insufficient for the observed request concurrency, leading to starvation. [evidence: event-0673ec5f2ce886a8e3d9c42605d9b3c74758ce19a000c9248d1899b142cf001f]\n- **fix** (application): Investigate and optimize long-running database queries to reduce hold time per connection. — Max DB duration of ~1s suggests inefficient queries are holding connections open, causing pool exhaustion. [evidence: event-892447576612f3f20f9309d70ee7e86e1cdd2f70d896dc7c73e39b942530944f]\n- **prevent** (application): Implement request timeouts and circuit breaking on database access layers. — Prevents cascading failures when database latency increases. [evidence: event-46f838b02f2934b01528139bc9040c902c356cab6bcbd71ca268d5d340df84b4]\n\n## Evidence\n- [event] event-0673ec5f2ce886a8e3d9c42605d9b3c74758ce19a000c9248d1899b142cf001f\n- [event] event-892447576612f3f20f9309d70ee7e86e1cdd2f70d896dc7c73e39b942530944f\n- [event] event-46f838b02f2934b01528139bc9040c902c356cab6bcbd71ca268d5d340df84b4\n\n## Deployment evidence\n\n    No recent change found\n",
+        "deployment_evidence": {
+          "matches": [],
+          "status": "No recent change found"
+        }
+      }
+    },
+    {
+      "status": "success",
+      "layer": "vm_guest_os",
+      "component": "vm-worker-08",
+      "cause": "Critical CPU saturation on vm-worker-08 causing Redis client connection timeouts.",
+      "model": "gemini-3.1-flash-lite",
+      "elapsed_seconds": 65.35695091681555,
+      "input_tokens": 15006,
+      "output_tokens": 3666,
+      "failure": null,
+      "raw_output": {
+        "schema_version": "1.0.0",
+        "incident_id": "incident-816ce9cc6b1f9125739807f4c0e436a5ae8c35880d742855e7a15774c97cd6c5",
+        "probable_root_cause": "Critical CPU saturation on vm-worker-08 causing Redis client connection timeouts.",
+        "root_cause_layer": "vm_guest_os",
+        "root_cause_component": {
+          "schema_version": "1.0.0",
+          "component_id": "vm-worker-08",
+          "kind": "vm",
+          "layer": "vm_guest_os",
+          "name": null
+        },
+        "timeline": [
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-10-30T09:58:00Z",
+            "summary": "Redis service is ready on vm-worker-08.",
+            "event_ids": [
+              "event-51f3d65c179877f2fe13b499a388eeaba5c2a15086bc4bc5664d85f8d82232f6"
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-10-30T10:00:00Z",
+            "summary": "VM CPU usage at 41.2%.",
+            "event_ids": [
+              "event-0d1f6ee8df9f89b7585cf1c6c5c3186110523a245e5cd9bdc4709338a28c69c8"
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-10-30T10:01:00Z",
+            "summary": "VM CPU usage spikes to 98.4%.",
+            "event_ids": [
+              "event-f37c476665706dd920989f037ab0a1b30386a6841583f1610ef1a3596cd7900a"
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-10-30T10:02:20Z",
+            "summary": "Redis database client connection timeouts observed following CPU saturation.",
+            "event_ids": [
+              "event-3d3fa15c883c17488c0a9a39eec205fd48e38cd1a72644d68e4c4e67c7be3993"
+            ]
+          }
+        ],
+        "causal_chain": [
+          {
+            "schema_version": "1.0.0",
+            "cause_id": "event-f37c476665706dd920989f037ab0a1b30386a6841583f1610ef1a3596cd7900a",
+            "effect_id": "event-3d3fa15c883c17488c0a9a39eec205fd48e38cd1a72644d68e4c4e67c7be3993",
+            "summary": "VM CPU saturation caused Redis to become unresponsive to client connection requests.",
+            "confidence": {
+              "schema_version": "1.0.0",
+              "score": 0.8,
+              "level": "medium"
+            },
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "e-1",
+                "kind": "metric",
+                "reference_id": "event-f37c476665706dd920989f037ab0a1b30386a6841583f1610ef1a3596cd7900a",
+                "description": null,
+                "provenance": null
+              },
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "e-2",
+                "kind": "log",
+                "reference_id": "event-3d3fa15c883c17488c0a9a39eec205fd48e38cd1a72644d68e4c4e67c7be3993",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "evidence": [
+          {
+            "schema_version": "1.0.0",
+            "evidence_id": "e-1",
+            "kind": "metric",
+            "reference_id": "event-f37c476665706dd920989f037ab0a1b30386a6841583f1610ef1a3596cd7900a",
+            "description": null,
+            "provenance": null
+          },
+          {
+            "schema_version": "1.0.0",
+            "evidence_id": "e-2",
+            "kind": "log",
+            "reference_id": "event-3d3fa15c883c17488c0a9a39eec205fd48e38cd1a72644d68e4c4e67c7be3993",
+            "description": null,
+            "provenance": null
+          }
+        ],
+        "alternative_hypotheses": [
+          {
+            "schema_version": "1.0.0",
+            "summary": "Application-level connection storm or memory pressure on Redis causing timeouts independently of host CPU.",
+            "layer": "database",
+            "component": null,
+            "confidence": {
+              "schema_version": "1.0.0",
+              "score": 0.4,
+              "level": "low"
+            },
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "e-3",
+                "kind": "log",
+                "reference_id": "event-3d3fa15c883c17488c0a9a39eec205fd48e38cd1a72644d68e4c4e67c7be3993",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "remediations": [
+          {
+            "schema_version": "1.0.0",
+            "action": "Implement CPU request/limit constraints on the Redis pod to prevent resource contention on the VM.",
+            "kind": "mitigate",
+            "layer": "database",
+            "rationale": "High CPU utilization on the VM-host is impacting database responsiveness.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "e-1",
+                "kind": "metric",
+                "reference_id": "event-f37c476665706dd920989f037ab0a1b30386a6841583f1610ef1a3596cd7900a",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "action": "Investigate processes contributing to high CPU usage on vm-worker-08 during the incident window.",
+            "kind": "investigate",
+            "layer": "vm_guest_os",
+            "rationale": "The source of the 98.4% CPU spike is currently unidentified.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "e-1",
+                "kind": "metric",
+                "reference_id": "event-f37c476665706dd920989f037ab0a1b30386a6841583f1610ef1a3596cd7900a",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "confidence": {
+          "schema_version": "1.0.0",
+          "score": 0.75,
+          "level": "medium"
+        },
+        "uncertainty": "Partial specialist execution involved. Lacking telemetry on Redis internal thread state or application-level request rates prevents definitive exclusion of application-side congestion vs CPU starvation.",
+        "runtime": {
+          "schema_version": "1.0.0",
+          "provider": "cloudrca-gemini",
+          "model": "gemini-3.1-flash-lite",
+          "harness": "jcode",
+          "harness_version": null
+        },
+        "markdown": "# RCA report: incident-816ce9cc6b1f9125739807f4c0e436a5ae8c35880d742855e7a15774c97cd6c5\n\n**Severity:** error\n**Root cause:** Critical CPU saturation on vm-worker-08 causing Redis client connection timeouts.\n**Root layer:** vm_guest_os\n\n## UTC timeline\n- `2026-10-30T09:58:00Z` — Redis service is ready on vm-worker-08. (event-51f3d65c179877f2fe13b499a388eeaba5c2a15086bc4bc5664d85f8d82232f6)\n- `2026-10-30T10:00:00Z` — VM CPU usage at 41.2%. (event-0d1f6ee8df9f89b7585cf1c6c5c3186110523a245e5cd9bdc4709338a28c69c8)\n- `2026-10-30T10:01:00Z` — VM CPU usage spikes to 98.4%. (event-f37c476665706dd920989f037ab0a1b30386a6841583f1610ef1a3596cd7900a)\n- `2026-10-30T10:02:20Z` — Redis database client connection timeouts observed following CPU saturation. (event-3d3fa15c883c17488c0a9a39eec205fd48e38cd1a72644d68e4c4e67c7be3993)\n\n## Causal chain\n- VM CPU saturation caused Redis to become unresponsive to client connection requests. [hypothesis; evidence: event-f37c476665706dd920989f037ab0a1b30386a6841583f1610ef1a3596cd7900a, event-3d3fa15c883c17488c0a9a39eec205fd48e38cd1a72644d68e4c4e67c7be3993]\n\n## Alternatives\n- Application-level connection storm or memory pressure on Redis causing timeouts independently of host CPU. (low)\n\n## Suggested fixes\n- **mitigate** (database): Implement CPU request/limit constraints on the Redis pod to prevent resource contention on the VM. — High CPU utilization on the VM-host is impacting database responsiveness. [evidence: event-f37c476665706dd920989f037ab0a1b30386a6841583f1610ef1a3596cd7900a]\n- **investigate** (vm_guest_os): Investigate processes contributing to high CPU usage on vm-worker-08 during the incident window. — The source of the 98.4% CPU spike is currently unidentified. [evidence: event-f37c476665706dd920989f037ab0a1b30386a6841583f1610ef1a3596cd7900a]\n\n## Evidence\n- [metric] event-f37c476665706dd920989f037ab0a1b30386a6841583f1610ef1a3596cd7900a\n- [log] event-3d3fa15c883c17488c0a9a39eec205fd48e38cd1a72644d68e4c4e67c7be3993\n\n## Uncertainty\nPartial specialist execution involved. Lacking telemetry on Redis internal thread state or application-level request rates prevents definitive exclusion of application-side congestion vs CPU starvation.\n\n## Deployment evidence\n\n    No recent change found\n",
+        "deployment_evidence": {
+          "matches": [],
+          "status": "No recent change found"
+        }
+      }
+    },
+    {
+      "status": "success",
+      "layer": "application",
+      "component": "splitwise-api",
+      "cause": "A surge in write-heavy requests exceeded the application's database connection pool capacity, leading to SQLite write contention.",
+      "model": "gemini-3.1-flash-lite",
+      "elapsed_seconds": 105.01156995794736,
+      "input_tokens": 30871,
+      "output_tokens": 5126,
+      "failure": null,
+      "raw_output": {
+        "schema_version": "1.0.0",
+        "incident_id": "incident-be6dbc3555b9ae81b1d990d761043328c708c7609765be243a4a519cf5637279",
+        "probable_root_cause": "A surge in write-heavy requests exceeded the application's database connection pool capacity, leading to SQLite write contention.",
+        "root_cause_layer": "application",
+        "root_cause_component": {
+          "schema_version": "1.0.0",
+          "component_id": "splitwise-api",
+          "kind": "service",
+          "layer": "application",
+          "name": null
+        },
+        "timeline": [
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-10-31T11:01:00Z",
+            "summary": "System stable; connection pool at 1/5, low request volume.",
+            "event_ids": [
+              "event-a5e9e1b187c33b4b73b3005c10061c4e102808530af9ed5f3ba1a475d6677293",
+              "event-d247d8b1d805dc29d082839d2655c32a83a0c3f6f96572e6021caf9d648dae54"
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-10-31T11:05:00Z",
+            "summary": "Request volume increases (131 req/min); connection pool exhausts (5/5) and overflows (3).",
+            "event_ids": [
+              "event-0436914b502e23f1e9ada819ad92ebbf4b158259d7cdd3e451b93ae7c89e1ff0",
+              "event-a7ae3f7abc34b7ec43ba9d26c6b6e9f02094d4aecee775876d04695836a05abe"
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-10-31T11:07:15Z",
+            "summary": "Concurrent database writes trigger SQLite 'database is locked' errors.",
+            "event_ids": [
+              "event-5453f0207fe66897c89e71b250ca1dfb3fb77721c6065f8ea483678515d7b3d8"
+            ]
+          }
+        ],
+        "causal_chain": [
+          {
+            "schema_version": "1.0.0",
+            "cause_id": "event-a7ae3f7abc34b7ec43ba9d26c6b6e9f02094d4aecee775876d04695836a05abe",
+            "effect_id": "event-0dbc189f99e4ef5e6c833f7abe17f491075ff4428fa508767048e7f4804ab8c8",
+            "summary": "Increased write-heavy traffic causes connection pool saturation and subsequent queueing latency.",
+            "confidence": {
+              "schema_version": "1.0.0",
+              "score": 0.9,
+              "level": "high"
+            },
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "event-a7ae3f7abc34b7ec43ba9d26c6b6e9f02094d4aecee775876d04695836a05abe",
+                "kind": "event",
+                "reference_id": "event-a7ae3f7abc34b7ec43ba9d26c6b6e9f02094d4aecee775876d04695836a05abe",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "cause_id": "event-23f9b5372b3e298090dc5d04bb1ae3a54a852ee10eba07558d9516a1ef66380d",
+            "effect_id": "event-5453f0207fe66897c89e71b250ca1dfb3fb77721c6065f8ea483678515d7b3d8",
+            "summary": "Full connection pool exhaustion forces high wait times, resulting in SQLite lock contention.",
+            "confidence": {
+              "schema_version": "1.0.0",
+              "score": 0.85,
+              "level": "high"
+            },
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "event-23f9b5372b3e298090dc5d04bb1ae3a54a852ee10eba07558d9516a1ef66380d",
+                "kind": "event",
+                "reference_id": "event-23f9b5372b3e298090dc5d04bb1ae3a54a852ee10eba07558d9516a1ef66380d",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "evidence": [
+          {
+            "schema_version": "1.0.0",
+            "evidence_id": "event-a7ae3f7abc34b7ec43ba9d26c6b6e9f02094d4aecee775876d04695836a05abe",
+            "kind": "event",
+            "reference_id": "event-a7ae3f7abc34b7ec43ba9d26c6b6e9f02094d4aecee775876d04695836a05abe",
+            "description": null,
+            "provenance": null
+          },
+          {
+            "schema_version": "1.0.0",
+            "evidence_id": "event-5453f0207fe66897c89e71b250ca1dfb3fb77721c6065f8ea483678515d7b3d8",
+            "kind": "event",
+            "reference_id": "event-5453f0207fe66897c89e71b250ca1dfb3fb77721c6065f8ea483678515d7b3d8",
+            "description": null,
+            "provenance": null
+          }
+        ],
+        "alternative_hypotheses": [
+          {
+            "schema_version": "1.0.0",
+            "summary": "VM resource exhaustion (CPU/Memory) slowing down database I/O.",
+            "layer": "vm_guest_os",
+            "component": null,
+            "confidence": {
+              "schema_version": "1.0.0",
+              "score": 0.3,
+              "level": "low"
+            },
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "event-345aeafd04994d830e9ca9bbae6c5fe127e29c52eabccac4c3a973b55498a9fb",
+                "kind": "event",
+                "reference_id": "event-345aeafd04994d830e9ca9bbae6c5fe127e29c52eabccac4c3a973b55498a9fb",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "remediations": [
+          {
+            "schema_version": "1.0.0",
+            "action": "Implement request throttling or queueing at the application ingress to reduce peak concurrent write volume.",
+            "kind": "mitigate",
+            "layer": "application",
+            "rationale": "High request volume directly correlates with database lock errors.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "event-a7ae3f7abc34b7ec43ba9d26c6b6e9f02094d4aecee775876d04695836a05abe",
+                "kind": "event",
+                "reference_id": "event-a7ae3f7abc34b7ec43ba9d26c6b6e9f02094d4aecee775876d04695836a05abe",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "action": "Migrate from SQLite to a client-server database (e.g., PostgreSQL) to handle concurrent write transactions effectively.",
+            "kind": "fix",
+            "layer": "database",
+            "rationale": "SQLite is not designed for high-concurrency writes, causing the reported operational errors.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "event-5453f0207fe66897c89e71b250ca1dfb3fb77721c6065f8ea483678515d7b3d8",
+                "kind": "event",
+                "reference_id": "event-5453f0207fe66897c89e71b250ca1dfb3fb77721c6065f8ea483678515d7b3d8",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "confidence": {
+          "schema_version": "1.0.0",
+          "score": 0.85,
+          "level": "high"
+        },
+        "uncertainty": "The causal link between request volume and lock contention is high, but the precise internal SQLite lock duration vs connection pool timeout needs investigation. Missing correlation between specific app-layer query wait times and database disk I/O metrics.",
+        "runtime": {
+          "schema_version": "1.0.0",
+          "provider": "cloudrca-gemini",
+          "model": "gemini-3.1-flash-lite",
+          "harness": "jcode",
+          "harness_version": null
+        },
+        "markdown": "# RCA report: incident-be6dbc3555b9ae81b1d990d761043328c708c7609765be243a4a519cf5637279\n\n**Severity:** error\n**Root cause:** A surge in write-heavy requests exceeded the application's database connection pool capacity, leading to SQLite write contention.\n**Root layer:** application\n\n## UTC timeline\n- `2026-10-31T11:01:00Z` — System stable; connection pool at 1/5, low request volume. (event-a5e9e1b187c33b4b73b3005c10061c4e102808530af9ed5f3ba1a475d6677293, event-d247d8b1d805dc29d082839d2655c32a83a0c3f6f96572e6021caf9d648dae54)\n- `2026-10-31T11:05:00Z` — Request volume increases (131 req/min); connection pool exhausts (5/5) and overflows (3). (event-0436914b502e23f1e9ada819ad92ebbf4b158259d7cdd3e451b93ae7c89e1ff0, event-a7ae3f7abc34b7ec43ba9d26c6b6e9f02094d4aecee775876d04695836a05abe)\n- `2026-10-31T11:07:15Z` — Concurrent database writes trigger SQLite 'database is locked' errors. (event-5453f0207fe66897c89e71b250ca1dfb3fb77721c6065f8ea483678515d7b3d8)\n\n## Causal chain\n- Increased write-heavy traffic causes connection pool saturation and subsequent queueing latency. [hypothesis; evidence: event-a7ae3f7abc34b7ec43ba9d26c6b6e9f02094d4aecee775876d04695836a05abe]\n- Full connection pool exhaustion forces high wait times, resulting in SQLite lock contention. [hypothesis; evidence: event-23f9b5372b3e298090dc5d04bb1ae3a54a852ee10eba07558d9516a1ef66380d]\n\n## Alternatives\n- VM resource exhaustion (CPU/Memory) slowing down database I/O. (low)\n\n## Suggested fixes\n- **mitigate** (application): Implement request throttling or queueing at the application ingress to reduce peak concurrent write volume. — High request volume directly correlates with database lock errors. [evidence: event-a7ae3f7abc34b7ec43ba9d26c6b6e9f02094d4aecee775876d04695836a05abe]\n- **fix** (database): Migrate from SQLite to a client-server database (e.g., PostgreSQL) to handle concurrent write transactions effectively. — SQLite is not designed for high-concurrency writes, causing the reported operational errors. [evidence: event-5453f0207fe66897c89e71b250ca1dfb3fb77721c6065f8ea483678515d7b3d8]\n\n## Evidence\n- [event] event-a7ae3f7abc34b7ec43ba9d26c6b6e9f02094d4aecee775876d04695836a05abe\n- [event] event-5453f0207fe66897c89e71b250ca1dfb3fb77721c6065f8ea483678515d7b3d8\n\n## Uncertainty\nThe causal link between request volume and lock contention is high, but the precise internal SQLite lock duration vs connection pool timeout needs investigation. Missing correlation between specific app-layer query wait times and database disk I/O metrics.\n\n## Deployment evidence\n\n    No recent change found\n",
+        "deployment_evidence": {
+          "matches": [],
+          "status": "No recent change found"
+        }
+      }
+    },
+    {
+      "status": "success",
+      "layer": "vm_guest_os",
+      "component": "i-synthetic-vm-pressure",
+      "cause": "System-wide resource exhaustion on the virtual machine led to severe latency in database write operations, manifesting as SQLite 'database is locked' errors.",
+      "model": "gemini-3.1-flash-lite",
+      "elapsed_seconds": 316.3493733338546,
+      "input_tokens": 18535,
+      "output_tokens": 4169,
+      "failure": null,
+      "raw_output": {
+        "schema_version": "1.0.0",
+        "incident_id": "incident-66b4e2c2d8bfcaf43119e626a714bb7455c42e176fc38f464f52d5b72021522a",
+        "probable_root_cause": "System-wide resource exhaustion on the virtual machine led to severe latency in database write operations, manifesting as SQLite 'database is locked' errors.",
+        "root_cause_layer": "vm_guest_os",
+        "root_cause_component": {
+          "schema_version": "1.0.0",
+          "component_id": "i-synthetic-vm-pressure",
+          "kind": "vm",
+          "layer": "vm_guest_os",
+          "name": null
+        },
+        "timeline": [
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-10-31T10:00:00Z",
+            "summary": "Baseline established with normal CPU utilization at 21%.",
+            "event_ids": [
+              "event-a291174c35178cd9f1843c5e85283f156af1c43a90cbaa3a92db3ae2f8f39da0"
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-10-31T10:05:00Z",
+            "summary": "VM pressure onset: CPU utilization hit 97%, memory availability plummeted to 4%, and system load increased to 6.8.",
+            "event_ids": [
+              "event-1f5c076136b808705911a50929f9893678a97a905beb688076b2ce691b8ca8f7",
+              "event-e9e974024b7dd525c1ca5c568863bff26b5a806af4711586006ef6458bfde67d"
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-10-31T10:07:20Z",
+            "summary": "Application reported a database lock error following sustained high latency on disk-bound write operations.",
+            "event_ids": [
+              "event-4b10df1f322993ae5a843cec27e789dfcb8b3bdea7b6980278d0ad648fbc5470"
+            ]
+          }
+        ],
+        "causal_chain": [
+          {
+            "schema_version": "1.0.0",
+            "cause_id": "event-1f5c076136b808705911a50929f9893678a97a905beb688076b2ce691b8ca8f7",
+            "effect_id": "event-4b10df1f322993ae5a843cec27e789dfcb8b3bdea7b6980278d0ad648fbc5470",
+            "summary": "VM memory and CPU saturation induced severe I/O contention, causing the SQLite database to exceed its lock timeout threshold.",
+            "confidence": {
+              "schema_version": "1.0.0",
+              "score": 0.85,
+              "level": "high"
+            },
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-01",
+                "kind": "event",
+                "reference_id": "event-1f5c076136b808705911a50929f9893678a97a905beb688076b2ce691b8ca8f7",
+                "description": null,
+                "provenance": null
+              },
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-02",
+                "kind": "event",
+                "reference_id": "event-4b10df1f322993ae5a843cec27e789dfcb8b3bdea7b6980278d0ad648fbc5470",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "evidence": [
+          {
+            "schema_version": "1.0.0",
+            "evidence_id": "ev-04",
+            "kind": "event",
+            "reference_id": "event-1f5c076136b808705911a50929f9893678a97a905beb688076b2ce691b8ca8f7",
+            "description": null,
+            "provenance": null
+          },
+          {
+            "schema_version": "1.0.0",
+            "evidence_id": "ev-05",
+            "kind": "event",
+            "reference_id": "event-e9e974024b7dd525c1ca5c568863bff26b5a806af4711586006ef6458bfde67d",
+            "description": null,
+            "provenance": null
+          }
+        ],
+        "alternative_hypotheses": [
+          {
+            "schema_version": "1.0.0",
+            "summary": "Application-level connection pool starvation or inefficient query locking caused the error, independent of VM pressure.",
+            "layer": "application",
+            "component": null,
+            "confidence": {
+              "schema_version": "1.0.0",
+              "score": 0.3,
+              "level": "low"
+            },
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-03",
+                "kind": "event",
+                "reference_id": "event-799cc5022a8cd6689ea2d0613cc7004f5c15c27943beb4b685334f0eb8a0ec1d",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "remediations": [
+          {
+            "schema_version": "1.0.0",
+            "action": "Restart the affected service or increase instance size to alleviate resource pressure.",
+            "kind": "mitigate",
+            "layer": "vm_guest_os",
+            "rationale": "High load and low memory are directly impacting process execution.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-06",
+                "kind": "event",
+                "reference_id": "event-1f5c076136b808705911a50929f9893678a97a905beb688076b2ce691b8ca8f7",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "action": "Increase the SQLite busy_timeout duration to handle transient I/O delays.",
+            "kind": "fix",
+            "layer": "database",
+            "rationale": "Database is failing too quickly under load-induced latency.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-07",
+                "kind": "event",
+                "reference_id": "event-4b10df1f322993ae5a843cec27e789dfcb8b3bdea7b6980278d0ad648fbc5470",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "action": "Configure CloudWatch alerts for memory utilization exceeding 85%.",
+            "kind": "prevent",
+            "layer": "vm_guest_os",
+            "rationale": "Proactive alerting will allow scaling before resource exhaustion causes database contention.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-08",
+                "kind": "event",
+                "reference_id": "event-1f5c076136b808705911a50929f9893678a97a905beb688076b2ce691b8ca8f7",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "confidence": {
+          "schema_version": "1.0.0",
+          "score": 0.85,
+          "level": "high"
+        },
+        "uncertainty": "Telemetry does not capture SQLite file-system level lock acquisition latency specifically. It is possible, though less likely, that application code changes exacerbated the lock contention independently of host resource states.",
+        "runtime": {
+          "schema_version": "1.0.0",
+          "provider": "cloudrca-gemini",
+          "model": "gemini-3.1-flash-lite",
+          "harness": "jcode",
+          "harness_version": null
+        },
+        "markdown": "# RCA report: incident-66b4e2c2d8bfcaf43119e626a714bb7455c42e176fc38f464f52d5b72021522a\n\n**Severity:** error\n**Root cause:** System-wide resource exhaustion on the virtual machine led to severe latency in database write operations, manifesting as SQLite 'database is locked' errors.\n**Root layer:** vm_guest_os\n\n## UTC timeline\n- `2026-10-31T10:00:00Z` — Baseline established with normal CPU utilization at 21%. (event-a291174c35178cd9f1843c5e85283f156af1c43a90cbaa3a92db3ae2f8f39da0)\n- `2026-10-31T10:05:00Z` — VM pressure onset: CPU utilization hit 97%, memory availability plummeted to 4%, and system load increased to 6.8. (event-1f5c076136b808705911a50929f9893678a97a905beb688076b2ce691b8ca8f7, event-e9e974024b7dd525c1ca5c568863bff26b5a806af4711586006ef6458bfde67d)\n- `2026-10-31T10:07:20Z` — Application reported a database lock error following sustained high latency on disk-bound write operations. (event-4b10df1f322993ae5a843cec27e789dfcb8b3bdea7b6980278d0ad648fbc5470)\n\n## Causal chain\n- VM memory and CPU saturation induced severe I/O contention, causing the SQLite database to exceed its lock timeout threshold. [hypothesis; evidence: event-1f5c076136b808705911a50929f9893678a97a905beb688076b2ce691b8ca8f7, event-4b10df1f322993ae5a843cec27e789dfcb8b3bdea7b6980278d0ad648fbc5470]\n\n## Alternatives\n- Application-level connection pool starvation or inefficient query locking caused the error, independent of VM pressure. (low)\n\n## Suggested fixes\n- **mitigate** (vm_guest_os): Restart the affected service or increase instance size to alleviate resource pressure. — High load and low memory are directly impacting process execution. [evidence: event-1f5c076136b808705911a50929f9893678a97a905beb688076b2ce691b8ca8f7]\n- **fix** (database): Increase the SQLite busy_timeout duration to handle transient I/O delays. — Database is failing too quickly under load-induced latency. [evidence: event-4b10df1f322993ae5a843cec27e789dfcb8b3bdea7b6980278d0ad648fbc5470]\n- **prevent** (vm_guest_os): Configure CloudWatch alerts for memory utilization exceeding 85%. — Proactive alerting will allow scaling before resource exhaustion causes database contention. [evidence: event-1f5c076136b808705911a50929f9893678a97a905beb688076b2ce691b8ca8f7]\n\n## Evidence\n- [event] event-1f5c076136b808705911a50929f9893678a97a905beb688076b2ce691b8ca8f7\n- [event] event-e9e974024b7dd525c1ca5c568863bff26b5a806af4711586006ef6458bfde67d\n\n## Uncertainty\nTelemetry does not capture SQLite file-system level lock acquisition latency specifically. It is possible, though less likely, that application code changes exacerbated the lock contention independently of host resource states.\n\n## Deployment evidence\n\n    No recent change found\n",
+        "deployment_evidence": {
+          "matches": [],
+          "status": "No recent change found"
+        }
+      }
+    },
+    {
+      "status": "success",
+      "layer": "vm_guest_os",
+      "component": "i-synthetic-vm-pressure",
+      "cause": "The EC2 instance exhausted its CPU credit balance, causing severe CPU throttling and resource starvation. This led to high application latency and database timeout errors.",
+      "model": "gemini-3.1-flash-lite",
+      "elapsed_seconds": 277.5092601249926,
+      "input_tokens": 33968,
+      "output_tokens": 5494,
+      "failure": null,
+      "raw_output": {
+        "schema_version": "1.0.0",
+        "incident_id": "incident-a38ef8597929e99d3af5394f64f500739b57c691d20a375b8f12a6aaa5ae60cf",
+        "probable_root_cause": "The EC2 instance exhausted its CPU credit balance, causing severe CPU throttling and resource starvation. This led to high application latency and database timeout errors.",
+        "root_cause_layer": "vm_guest_os",
+        "root_cause_component": {
+          "schema_version": "1.0.0",
+          "component_id": "i-synthetic-vm-pressure",
+          "kind": "vm",
+          "layer": "vm_guest_os",
+          "name": null
+        },
+        "timeline": [
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-10-31T10:00:00Z",
+            "summary": "EC2 CPU credits reach minimum threshold.",
+            "event_ids": [
+              "event-dc44888016df3b91ba283cea9c05fa010eca29934d5a4c22c1b7e473159a4dc2"
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-10-31T10:05:00Z",
+            "summary": "CPU credits exhausted; CPU utilization hits 97%, load average rises to 6.8.",
+            "event_ids": [
+              "event-0be4f3b318fc9540ffecda67d69bd2e2d96bc52b3c16788c43e98090de9c41e2",
+              "event-6833a766bf19ddc678b09b485b287f806655af9d9d689a64a92344801c04a9a1",
+              "event-25e0913cdb13374473d0ba45a628ad36fe3dfa53f33992ea5b3842b2a5a1aa55"
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-10-31T10:07:00Z",
+            "summary": "Application database pool exhausted, latency spikes.",
+            "event_ids": [
+              "event-391b384f7abbaec22f855d252bd0057791c115c699b9780b560ab11349afa3d8",
+              "event-e68dd460301c49176b6388d5923c548ee16c0ebcb32aef002e329dd66a64711d"
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-10-31T10:07:20Z",
+            "summary": "Database operations fail with 'database is locked'.",
+            "event_ids": [
+              "event-fd9734f6474b3d8a2782b47de05e4a90bd9428baebbc44cc2c71ff4d20482b45"
+            ]
+          }
+        ],
+        "causal_chain": [
+          {
+            "schema_version": "1.0.0",
+            "cause_id": "event-0be4f3b318fc9540ffecda67d69bd2e2d96bc52b3c16788c43e98090de9c41e2",
+            "effect_id": "event-25e0913cdb13374473d0ba45a628ad36fe3dfa53f33992ea5b3842b2a5a1aa55",
+            "summary": "CPU exhaustion causes high load and CPU saturation on the VM.",
+            "confidence": {
+              "schema_version": "1.0.0",
+              "score": 0.95,
+              "level": "high"
+            },
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "e1",
+                "kind": "event",
+                "reference_id": "event-0be4f3b318fc9540ffecda67d69bd2e2d96bc52b3c16788c43e98090de9c41e2",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "cause_id": "event-25e0913cdb13374473d0ba45a628ad36fe3dfa53f33992ea5b3842b2a5a1aa55",
+            "effect_id": "event-391b384f7abbaec22f855d252bd0057791c115c699b9780b560ab11349afa3d8",
+            "summary": "VM load saturation delays application processing, leading to connection pool exhaustion.",
+            "confidence": {
+              "schema_version": "1.0.0",
+              "score": 0.9,
+              "level": "high"
+            },
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "e2",
+                "kind": "event",
+                "reference_id": "event-25e0913cdb13374473d0ba45a628ad36fe3dfa53f33992ea5b3842b2a5a1aa55",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "cause_id": "event-391b384f7abbaec22f855d252bd0057791c115c699b9780b560ab11349afa3d8",
+            "effect_id": "event-fd9734f6474b3d8a2782b47de05e4a90bd9428baebbc44cc2c71ff4d20482b45",
+            "summary": "Connection pool saturation results in request timeouts and 'database is locked' errors.",
+            "confidence": {
+              "schema_version": "1.0.0",
+              "score": 0.85,
+              "level": "medium"
+            },
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "e3",
+                "kind": "event",
+                "reference_id": "event-391b384f7abbaec22f855d252bd0057791c115c699b9780b560ab11349afa3d8",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "evidence": [
+          {
+            "schema_version": "1.0.0",
+            "evidence_id": "e5",
+            "kind": "event",
+            "reference_id": "event-0be4f3b318fc9540ffecda67d69bd2e2d96bc52b3c16788c43e98090de9c41e2",
+            "description": null,
+            "provenance": null
+          }
+        ],
+        "alternative_hypotheses": [
+          {
+            "schema_version": "1.0.0",
+            "summary": "Database deadlock caused by application-level logic errors.",
+            "layer": "database",
+            "component": null,
+            "confidence": {
+              "schema_version": "1.0.0",
+              "score": 0.3,
+              "level": "low"
+            },
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "e4",
+                "kind": "event",
+                "reference_id": "event-fd9734f6474b3d8a2782b47de05e4a90bd9428baebbc44cc2c71ff4d20482b45",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "remediations": [
+          {
+            "schema_version": "1.0.0",
+            "action": "Switch to non-burstable instance type (e.g., m-series) or increase credit baseline.",
+            "kind": "fix",
+            "layer": "vm_guest_os",
+            "rationale": "The workload is consistently exceeding the burst capability of the t-series instance.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "e6",
+                "kind": "event",
+                "reference_id": "event-0be4f3b318fc9540ffecda67d69bd2e2d96bc52b3c16788c43e98090de9c41e2",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "action": "Enable CloudWatch alarms for CPUCreditBalance.",
+            "kind": "prevent",
+            "layer": "vm_guest_os",
+            "rationale": "Early warning of credit depletion would allow proactive scaling.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "e7",
+                "kind": "event",
+                "reference_id": "event-dc44888016df3b91ba283cea9c05fa010eca29934d5a4c22c1b7e473159a4dc2",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "confidence": {
+          "schema_version": "1.0.0",
+          "score": 0.85,
+          "level": "high"
+        },
+        "uncertainty": "While CPU credit exhaustion is confirmed, we lack direct kernel-level evidence (e.g., iowait metrics) to definitively rule out disk I/O contention contributing to the SQLite locking error. Confidence is high on the VM layer pressure.",
+        "runtime": {
+          "schema_version": "1.0.0",
+          "provider": "cloudrca-gemini",
+          "model": "gemini-3.1-flash-lite",
+          "harness": "jcode",
+          "harness_version": null
+        },
+        "markdown": "# RCA report: incident-a38ef8597929e99d3af5394f64f500739b57c691d20a375b8f12a6aaa5ae60cf\n\n**Severity:** error\n**Root cause:** The EC2 instance exhausted its CPU credit balance, causing severe CPU throttling and resource starvation. This led to high application latency and database timeout errors.\n**Root layer:** vm_guest_os\n\n## UTC timeline\n- `2026-10-31T10:00:00Z` — EC2 CPU credits reach minimum threshold. (event-dc44888016df3b91ba283cea9c05fa010eca29934d5a4c22c1b7e473159a4dc2)\n- `2026-10-31T10:05:00Z` — CPU credits exhausted; CPU utilization hits 97%, load average rises to 6.8. (event-0be4f3b318fc9540ffecda67d69bd2e2d96bc52b3c16788c43e98090de9c41e2, event-6833a766bf19ddc678b09b485b287f806655af9d9d689a64a92344801c04a9a1, event-25e0913cdb13374473d0ba45a628ad36fe3dfa53f33992ea5b3842b2a5a1aa55)\n- `2026-10-31T10:07:00Z` — Application database pool exhausted, latency spikes. (event-391b384f7abbaec22f855d252bd0057791c115c699b9780b560ab11349afa3d8, event-e68dd460301c49176b6388d5923c548ee16c0ebcb32aef002e329dd66a64711d)\n- `2026-10-31T10:07:20Z` — Database operations fail with 'database is locked'. (event-fd9734f6474b3d8a2782b47de05e4a90bd9428baebbc44cc2c71ff4d20482b45)\n\n## Causal chain\n- CPU exhaustion causes high load and CPU saturation on the VM. [hypothesis; evidence: event-0be4f3b318fc9540ffecda67d69bd2e2d96bc52b3c16788c43e98090de9c41e2]\n- VM load saturation delays application processing, leading to connection pool exhaustion. [hypothesis; evidence: event-25e0913cdb13374473d0ba45a628ad36fe3dfa53f33992ea5b3842b2a5a1aa55]\n- Connection pool saturation results in request timeouts and 'database is locked' errors. [hypothesis; evidence: event-391b384f7abbaec22f855d252bd0057791c115c699b9780b560ab11349afa3d8]\n\n## Alternatives\n- Database deadlock caused by application-level logic errors. (low)\n\n## Suggested fixes\n- **fix** (vm_guest_os): Switch to non-burstable instance type (e.g., m-series) or increase credit baseline. — The workload is consistently exceeding the burst capability of the t-series instance. [evidence: event-0be4f3b318fc9540ffecda67d69bd2e2d96bc52b3c16788c43e98090de9c41e2]\n- **prevent** (vm_guest_os): Enable CloudWatch alarms for CPUCreditBalance. — Early warning of credit depletion would allow proactive scaling. [evidence: event-dc44888016df3b91ba283cea9c05fa010eca29934d5a4c22c1b7e473159a4dc2]\n\n## Evidence\n- [event] event-0be4f3b318fc9540ffecda67d69bd2e2d96bc52b3c16788c43e98090de9c41e2\n\n## Uncertainty\nWhile CPU credit exhaustion is confirmed, we lack direct kernel-level evidence (e.g., iowait metrics) to definitively rule out disk I/O contention contributing to the SQLite locking error. Confidence is high on the VM layer pressure.\n\n## Deployment evidence\n\n    No recent change found\n",
+        "deployment_evidence": {
+          "matches": [],
+          "status": "No recent change found"
+        }
+      }
+    },
+    {
+      "status": "success",
+      "layer": "database",
+      "component": "splitwise-sqlite",
+      "cause": "Database write contention caused by a significant increase in concurrent write operations from the application layer, exceeding the locking threshold of the SQLite database engine.",
+      "model": "gemini-3.1-flash-lite",
+      "elapsed_seconds": 81.67819608305581,
+      "input_tokens": 14996,
+      "output_tokens": 4360,
+      "failure": null,
+      "raw_output": {
+        "schema_version": "1.0.0",
+        "incident_id": "incident-a24c2334881ca1b518342e917936e2392fd617a5c3c3f3cb29197db45e6cdd85",
+        "probable_root_cause": "Database write contention caused by a significant increase in concurrent write operations from the application layer, exceeding the locking threshold of the SQLite database engine.",
+        "root_cause_layer": "database",
+        "root_cause_component": {
+          "schema_version": "1.0.0",
+          "component_id": "splitwise-sqlite",
+          "kind": "database",
+          "layer": "database",
+          "name": null
+        },
+        "timeline": [
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-10-31T11:01:00Z",
+            "summary": "Baseline metrics established for application request load and VM resource usage.",
+            "event_ids": [
+              "event-d21153305d5cc0223bfce6c97ae08e2bdcb06b7cc0232c6df498f5297ff317fe",
+              "event-e939e5345248b374795927997ba7e258f9a5246a8fe6841da930bc9d0943ee2f"
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-10-31T11:05:00Z",
+            "summary": "Application write volume increases from 18 to 115 operations/min, causing p95 latency to spike to 910ms.",
+            "event_ids": [
+              "event-443a15820ee14e5396010debf82948a0da4a10f43cc5511e1fef58432e2616d3",
+              "event-e08eccbeaeb1fe7040bd602ea3fb001c4fe97f780b33164883095a5af3b5287e"
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-10-31T11:07:15Z",
+            "summary": "SQLite reports OperationalError due to lock contention during the sustained high-concurrency write surge.",
+            "event_ids": [
+              "event-b2cf4f90502cb6c2987faeacb9a4888ba2ad277e357a0cd9978156dc6ad62957"
+            ]
+          }
+        ],
+        "causal_chain": [
+          {
+            "schema_version": "1.0.0",
+            "cause_id": "event-443a15820ee14e5396010debf82948a0da4a10f43cc5511e1fef58432e2616d3",
+            "effect_id": "event-b2cf4f90502cb6c2987faeacb9a4888ba2ad277e357a0cd9978156dc6ad62957",
+            "summary": "The surge in write-heavy application requests directly induced serialization delays and lock contention within the SQLite database.",
+            "confidence": {
+              "schema_version": "1.0.0",
+              "score": 0.85,
+              "level": "high"
+            },
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "causal-evidence-001",
+                "kind": "event",
+                "reference_id": "event-443a15820ee14e5396010debf82948a0da4a10f43cc5511e1fef58432e2616d3",
+                "description": null,
+                "provenance": null
+              },
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "causal-evidence-002",
+                "kind": "event",
+                "reference_id": "event-b2cf4f90502cb6c2987faeacb9a4888ba2ad277e357a0cd9978156dc6ad62957",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "evidence": [
+          {
+            "schema_version": "1.0.0",
+            "evidence_id": "rca-evidence-001",
+            "kind": "event",
+            "reference_id": "event-443a15820ee14e5396010debf82948a0da4a10f43cc5511e1fef58432e2616d3",
+            "description": null,
+            "provenance": null
+          },
+          {
+            "schema_version": "1.0.0",
+            "evidence_id": "rca-evidence-002",
+            "kind": "event",
+            "reference_id": "event-b2cf4f90502cb6c2987faeacb9a4888ba2ad277e357a0cd9978156dc6ad62957",
+            "description": null,
+            "provenance": null
+          }
+        ],
+        "alternative_hypotheses": [
+          {
+            "schema_version": "1.0.0",
+            "summary": "Resource exhaustion on the VM caused the database to slow down, triggering lock timeouts.",
+            "layer": "vm_guest_os",
+            "component": null,
+            "confidence": {
+              "schema_version": "1.0.0",
+              "score": 0.3,
+              "level": "low"
+            },
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "alt-evidence-001",
+                "kind": "event",
+                "reference_id": "event-e08eccbeaeb1fe7040bd602ea3fb001c4fe97f780b33164883095a5af3b5287e",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "remediations": [
+          {
+            "schema_version": "1.0.0",
+            "action": "Implement a request queuing mechanism or rate limiting for POST /expenses to serialize database writes.",
+            "kind": "mitigate",
+            "layer": "application",
+            "rationale": "High volume of concurrent writes is directly tied to the OperationalError in event-b2cf4f90502cb6c2987faeacb9a4888ba2ad277e357a0cd9978156dc6ad62957.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "rem-mitigate-001",
+                "kind": "event",
+                "reference_id": "event-443a15820ee14e5396010debf82948a0da4a10f43cc5511e1fef58432e2616d3",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "action": "Migrate from SQLite to a database engine supporting higher concurrency, such as PostgreSQL, or implement Write-Ahead Logging (WAL) mode.",
+            "kind": "fix",
+            "layer": "database",
+            "rationale": "The incident demonstrates that SQLite's locking model cannot handle the observed concurrent request load (event-443a15820ee14e5396010debf82948a0da4a10f43cc5511e1fef58432e2616d3).",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "rem-fix-001",
+                "kind": "event",
+                "reference_id": "event-b2cf4f90502cb6c2987faeacb9a4888ba2ad277e357a0cd9978156dc6ad62957",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "action": "Perform transaction log analysis to identify long-running transactions that may be holding locks excessively.",
+            "kind": "investigate",
+            "layer": "database",
+            "rationale": "Need to determine if the issue is pure volume or inefficient transaction design. No existing telemetry details individual transaction duration.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "rem-investigate-001",
+                "kind": "event",
+                "reference_id": "event-b2cf4f90502cb6c2987faeacb9a4888ba2ad277e357a0cd9978156dc6ad62957",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "confidence": {
+          "schema_version": "1.0.0",
+          "score": 0.8,
+          "level": "high"
+        },
+        "uncertainty": "While high confidence exists in the correlation between application write surges and database locks, it is unclear if specific application transaction lengths or unoptimized indices exacerbated the contention. Missing fine-grained OS I/O wait metrics prevent absolute confirmation that VM resource pressure did not play a contributing role.",
+        "runtime": {
+          "schema_version": "1.0.0",
+          "provider": "cloudrca-gemini",
+          "model": "gemini-3.1-flash-lite",
+          "harness": "jcode",
+          "harness_version": null
+        },
+        "markdown": "# RCA report: incident-a24c2334881ca1b518342e917936e2392fd617a5c3c3f3cb29197db45e6cdd85\n\n**Severity:** error\n**Root cause:** Database write contention caused by a significant increase in concurrent write operations from the application layer, exceeding the locking threshold of the SQLite database engine.\n**Root layer:** database\n\n## UTC timeline\n- `2026-10-31T11:01:00Z` — Baseline metrics established for application request load and VM resource usage. (event-d21153305d5cc0223bfce6c97ae08e2bdcb06b7cc0232c6df498f5297ff317fe, event-e939e5345248b374795927997ba7e258f9a5246a8fe6841da930bc9d0943ee2f)\n- `2026-10-31T11:05:00Z` — Application write volume increases from 18 to 115 operations/min, causing p95 latency to spike to 910ms. (event-443a15820ee14e5396010debf82948a0da4a10f43cc5511e1fef58432e2616d3, event-e08eccbeaeb1fe7040bd602ea3fb001c4fe97f780b33164883095a5af3b5287e)\n- `2026-10-31T11:07:15Z` — SQLite reports OperationalError due to lock contention during the sustained high-concurrency write surge. (event-b2cf4f90502cb6c2987faeacb9a4888ba2ad277e357a0cd9978156dc6ad62957)\n\n## Causal chain\n- The surge in write-heavy application requests directly induced serialization delays and lock contention within the SQLite database. [hypothesis; evidence: event-443a15820ee14e5396010debf82948a0da4a10f43cc5511e1fef58432e2616d3, event-b2cf4f90502cb6c2987faeacb9a4888ba2ad277e357a0cd9978156dc6ad62957]\n\n## Alternatives\n- Resource exhaustion on the VM caused the database to slow down, triggering lock timeouts. (low)\n\n## Suggested fixes\n- **mitigate** (application): Implement a request queuing mechanism or rate limiting for POST /expenses to serialize database writes. — High volume of concurrent writes is directly tied to the OperationalError in event-b2cf4f90502cb6c2987faeacb9a4888ba2ad277e357a0cd9978156dc6ad62957. [evidence: event-443a15820ee14e5396010debf82948a0da4a10f43cc5511e1fef58432e2616d3]\n- **fix** (database): Migrate from SQLite to a database engine supporting higher concurrency, such as PostgreSQL, or implement Write-Ahead Logging (WAL) mode. — The incident demonstrates that SQLite's locking model cannot handle the observed concurrent request load (event-443a15820ee14e5396010debf82948a0da4a10f43cc5511e1fef58432e2616d3). [evidence: event-b2cf4f90502cb6c2987faeacb9a4888ba2ad277e357a0cd9978156dc6ad62957]\n- **investigate** (database): Perform transaction log analysis to identify long-running transactions that may be holding locks excessively. — Need to determine if the issue is pure volume or inefficient transaction design. No existing telemetry details individual transaction duration. [evidence: event-b2cf4f90502cb6c2987faeacb9a4888ba2ad277e357a0cd9978156dc6ad62957]\n\n## Evidence\n- [event] event-443a15820ee14e5396010debf82948a0da4a10f43cc5511e1fef58432e2616d3\n- [event] event-b2cf4f90502cb6c2987faeacb9a4888ba2ad277e357a0cd9978156dc6ad62957\n\n## Uncertainty\nWhile high confidence exists in the correlation between application write surges and database locks, it is unclear if specific application transaction lengths or unoptimized indices exacerbated the contention. Missing fine-grained OS I/O wait metrics prevent absolute confirmation that VM resource pressure did not play a contributing role.\n\n## Deployment evidence\n\n    No recent change found\n",
+        "deployment_evidence": {
+          "matches": [],
+          "status": "No recent change found"
+        }
+      }
+    },
+    {
+      "status": "success",
+      "layer": "vm_guest_os",
+      "component": "i-synthetic-disk-full",
+      "cause": "Disk space exhaustion on the virtual machine host prevented the SQLite database from performing write operations, causing application-level errors.",
+      "model": "gemini-3.1-flash-lite",
+      "elapsed_seconds": 96.17522645788267,
+      "input_tokens": 14422,
+      "output_tokens": 3228,
+      "failure": null,
+      "raw_output": {
+        "schema_version": "1.0.0",
+        "incident_id": "incident-a67c19a6d7830d15ef04c0623945e429cb35e2ad8b735df3cb0503d3db210e66",
+        "probable_root_cause": "Disk space exhaustion on the virtual machine host prevented the SQLite database from performing write operations, causing application-level errors.",
+        "root_cause_layer": "vm_guest_os",
+        "root_cause_component": {
+          "schema_version": "1.0.0",
+          "component_id": "i-synthetic-disk-full",
+          "kind": "vm",
+          "layer": "vm_guest_os",
+          "name": null
+        },
+        "timeline": [
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-11-01T12:00:00Z",
+            "summary": "VM disk free space is healthy at 2048 MB.",
+            "event_ids": [
+              "event-52d30de7ebc78ebcc947bce4818a39652aa175f416f7431d603404543cc57a08"
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-11-01T12:05:00Z",
+            "summary": "VM disk free space drops critically to 2 MB.",
+            "event_ids": [
+              "event-1d78aa90ccee65a1c39f041fc6cb50c43c5533afca178e0d5b910d84866a314c"
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "timestamp": "2026-11-01T12:06:00Z",
+            "summary": "SQLite database returns OperationalError due to 'no space left on device'.",
+            "event_ids": [
+              "event-5289eb77c15d5037f9aec27fa684383393ba9ac5abcab768a7cf03f6c631ab1b"
+            ]
+          }
+        ],
+        "causal_chain": [
+          {
+            "schema_version": "1.0.0",
+            "cause_id": "event-1d78aa90ccee65a1c39f041fc6cb50c43c5533afca178e0d5b910d84866a314c",
+            "effect_id": "event-5289eb77c15d5037f9aec27fa684383393ba9ac5abcab768a7cf03f6c631ab1b",
+            "summary": "Critical reduction in disk space leads to database write failure.",
+            "confidence": {
+              "schema_version": "1.0.0",
+              "score": 0.95,
+              "level": "high"
+            },
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-disk-to-db",
+                "kind": "event",
+                "reference_id": "event-1d78aa90ccee65a1c39f041fc6cb50c43c5533afca178e0d5b910d84866a314c",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "evidence": [
+          {
+            "schema_version": "1.0.0",
+            "evidence_id": "ev-disk-heartbeat",
+            "kind": "event",
+            "reference_id": "event-1d78aa90ccee65a1c39f041fc6cb50c43c5533afca178e0d5b910d84866a314c",
+            "description": null,
+            "provenance": null
+          },
+          {
+            "schema_version": "1.0.0",
+            "evidence_id": "ev-db-error",
+            "kind": "event",
+            "reference_id": "event-5289eb77c15d5037f9aec27fa684383393ba9ac5abcab768a7cf03f6c631ab1b",
+            "description": null,
+            "provenance": null
+          }
+        ],
+        "alternative_hypotheses": [
+          {
+            "schema_version": "1.0.0",
+            "summary": "Database file lock or corruption independent of disk space due to concurrent write contention.",
+            "layer": "database",
+            "component": null,
+            "confidence": {
+              "schema_version": "1.0.0",
+              "score": 0.1,
+              "level": "low"
+            },
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-db-error-retry",
+                "kind": "event",
+                "reference_id": "event-5289eb77c15d5037f9aec27fa684383393ba9ac5abcab768a7cf03f6c631ab1b",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "remediations": [
+          {
+            "schema_version": "1.0.0",
+            "action": "Clear temporary files or rotated logs from the VM disk to restore service.",
+            "kind": "mitigate",
+            "layer": "vm_guest_os",
+            "rationale": "Immediate space recovery is required to allow the SQLite database to resume successful write operations.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-remedy-mitigate",
+                "kind": "event",
+                "reference_id": "event-1d78aa90ccee65a1c39f041fc6cb50c43c5533afca178e0d5b910d84866a314c",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          },
+          {
+            "schema_version": "1.0.0",
+            "action": "Implement disk space monitoring alerts at 80% utilization.",
+            "kind": "prevent",
+            "layer": "vm_guest_os",
+            "rationale": "The drop from 2048 MB to 2 MB happened rapidly; proactive alerting would have provided time for intervention.",
+            "evidence": [
+              {
+                "schema_version": "1.0.0",
+                "evidence_id": "ev-remedy-prevent",
+                "kind": "event",
+                "reference_id": "event-1d78aa90ccee65a1c39f041fc6cb50c43c5533afca178e0d5b910d84866a314c",
+                "description": null,
+                "provenance": null
+              }
+            ]
+          }
+        ],
+        "confidence": {
+          "schema_version": "1.0.0",
+          "score": 0.9,
+          "level": "high"
+        },
+        "uncertainty": "The exact source of the file system fill (which process or log rotation event) is unknown. Monitoring of individual file sizes on the VM is required to confirm the specific culprit of disk exhaustion.",
+        "runtime": {
+          "schema_version": "1.0.0",
+          "provider": "cloudrca-gemini",
+          "model": "gemini-3.1-flash-lite",
+          "harness": "jcode",
+          "harness_version": null
+        },
+        "markdown": "# RCA report: incident-a67c19a6d7830d15ef04c0623945e429cb35e2ad8b735df3cb0503d3db210e66\n\n**Severity:** error\n**Root cause:** Disk space exhaustion on the virtual machine host prevented the SQLite database from performing write operations, causing application-level errors.\n**Root layer:** vm_guest_os\n\n## UTC timeline\n- `2026-11-01T12:00:00Z` — VM disk free space is healthy at 2048 MB. (event-52d30de7ebc78ebcc947bce4818a39652aa175f416f7431d603404543cc57a08)\n- `2026-11-01T12:05:00Z` — VM disk free space drops critically to 2 MB. (event-1d78aa90ccee65a1c39f041fc6cb50c43c5533afca178e0d5b910d84866a314c)\n- `2026-11-01T12:06:00Z` — SQLite database returns OperationalError due to 'no space left on device'. (event-5289eb77c15d5037f9aec27fa684383393ba9ac5abcab768a7cf03f6c631ab1b)\n\n## Causal chain\n- Critical reduction in disk space leads to database write failure. [hypothesis; evidence: event-1d78aa90ccee65a1c39f041fc6cb50c43c5533afca178e0d5b910d84866a314c]\n\n## Alternatives\n- Database file lock or corruption independent of disk space due to concurrent write contention. (low)\n\n## Suggested fixes\n- **mitigate** (vm_guest_os): Clear temporary files or rotated logs from the VM disk to restore service. — Immediate space recovery is required to allow the SQLite database to resume successful write operations. [evidence: event-1d78aa90ccee65a1c39f041fc6cb50c43c5533afca178e0d5b910d84866a314c]\n- **prevent** (vm_guest_os): Implement disk space monitoring alerts at 80% utilization. — The drop from 2048 MB to 2 MB happened rapidly; proactive alerting would have provided time for intervention. [evidence: event-1d78aa90ccee65a1c39f041fc6cb50c43c5533afca178e0d5b910d84866a314c]\n\n## Evidence\n- [event] event-1d78aa90ccee65a1c39f041fc6cb50c43c5533afca178e0d5b910d84866a314c\n- [event] event-5289eb77c15d5037f9aec27fa684383393ba9ac5abcab768a7cf03f6c631ab1b\n\n## Uncertainty\nThe exact source of the file system fill (which process or log rotation event) is unknown. Monitoring of individual file sizes on the VM is required to confirm the specific culprit of disk exhaustion.\n\n## Deployment evidence\n\n    No recent change found\n",
+        "deployment_evidence": {
+          "matches": [],
+          "status": "No recent change found"
+        }
+      }
+    }
+  ],
+  "gemini_results": [
+    {
+      "status": "success",
+      "layer": "application",
+      "component": "adservice-7f9",
+      "cause": "MemoryError resulting in memory allocation failure",
+      "model": "gemini-3.1-flash-lite",
+      "elapsed_seconds": 1.118051249999553,
+      "input_tokens": 446,
+      "output_tokens": 40,
+      "failure": null,
+      "raw_output": {
+        "candidates": [
+          {
+            "content": {
+              "parts": [
+                {
+                  "text": "{\n  \"layer\": \"application\",\n  \"component_id\": \"adservice-7f9\",\n  \"cause\": \"MemoryError resulting in memory allocation failure\"\n}",
+                  "thoughtSignature": "ErcBCrQBAVjVB3tCHXyp3N78VQrbsZICRiZcY13McmBf7nQq+RVBm9aRrgZyjS7GWV4dEGhVfyNZpUG6XWz+Jq3wNAvJNS6LApry8illHKsJ7T75u4hG2Ldblr+CC59i/M7kD++RfSalJBl3N+KHRMj8SiWZRLB40h6LcYC+iWTT1ZClDvbnzmJ7wFKUNSRbactqHUlSv7E+ErOpkRAUqsvhpv3LGeSsrUUGdYvoMcCzZ2xkP6QhVIaz"
+                }
+              ],
+              "role": "model"
+            },
+            "finishReason": "STOP",
+            "index": 0
+          }
+        ],
+        "usageMetadata": {
+          "promptTokenCount": 446,
+          "candidatesTokenCount": 40,
+          "totalTokenCount": 486,
+          "promptTokensDetails": [
+            {
+              "modality": "TEXT",
+              "tokenCount": 446
+            }
+          ],
+          "serviceTier": "standard"
+        },
+        "modelVersion": "gemini-3.1-flash-lite",
+        "responseId": "OCEza6qZH9_LqfkPta2HgAU"
+      }
+    },
+    {
+      "status": "success",
+      "layer": "application",
+      "component": "recommendationservice-55c",
+      "cause": "Service container crash leading to connection errors and high latency",
+      "model": "gemini-3.1-flash-lite",
+      "elapsed_seconds": 1.0682986669708043,
+      "input_tokens": 455,
+      "output_tokens": 44,
+      "failure": null,
+      "raw_output": {
+        "candidates": [
+          {
+            "content": {
+              "parts": [
+                {
+                  "text": "{\n  \"layer\": \"application\",\n  \"component_id\": \"recommendationservice-55c\",\n  \"cause\": \"Service container crash leading to connection errors and high latency\"\n}",
+                  "thoughtSignature": "ErcBCrQBAVjVB3uhwEO9llplLDjviwlRPA9Y3AU+kz2I1+HHrLNUS+dO+rrPnLk4O70YywCfOSniHyK8RVuAoAinMegroKAwBdYLr9qDrOPDqt2Y6GTBAeaVY3x9K0yGmQBFRutYx1DPH+6uPd5Y4TQewe8gRqlriT/IFVC2Ld6Z+ccajQqK9oW6GyBXnweclTYK4Trci6A5DJwZq3Gh9fDNnH2HrTklAL69XUWT+70zRVqX0iBPfUGM"
+                }
+              ],
+              "role": "model"
+            },
+            "finishReason": "STOP",
+            "index": 0
+          }
+        ],
+        "usageMetadata": {
+          "promptTokenCount": 455,
+          "candidatesTokenCount": 44,
+          "totalTokenCount": 499,
+          "promptTokensDetails": [
+            {
+              "modality": "TEXT",
+              "tokenCount": 455
+            }
+          ],
+          "serviceTier": "standard"
+        },
+        "modelVersion": "gemini-3.1-flash-lite",
+        "responseId": "OSEza6CLHfv3v_gPwNrRyAk"
+      }
+    },
+    {
+      "status": "success",
+      "layer": "database",
+      "component": "splitwise-sqlite",
+      "cause": "database disk image is malformed; integrity check failed",
+      "model": "gemini-3.1-flash-lite",
+      "elapsed_seconds": 0.7299995829816908,
+      "input_tokens": 440,
+      "output_tokens": 41,
+      "failure": null,
+      "raw_output": {
+        "candidates": [
+          {
+            "content": {
+              "parts": [
+                {
+                  "text": "{\n  \"layer\": \"database\",\n  \"component_id\": \"splitwise-sqlite\",\n  \"cause\": \"database disk image is malformed; integrity check failed\"\n}",
+                  "thoughtSignature": "ErcBCrQBAVjVB3unjUQw9UOd1r6TGRRCqQrSP3tiMK1pSAJITXw5tjj8XfTcgED3LGT1u23X+fIRe0ggj664mM1tAvV4TICOITsubZmChMQwbe3svUoo673KemfGSEMiAXKRiUB5str0GfxdDs6szJ6iQUg/OgYGD13cZQysYACrW/oqXTKywhOoIVx07mh/ICnqnli9lLIF8m9/2oCDRKqYF50ZMmG8gLIjWuZP3U3lpX0R/R9HsuVZ"
+                }
+              ],
+              "role": "model"
+            },
+            "finishReason": "STOP",
+            "index": 0
+          }
+        ],
+        "usageMetadata": {
+          "promptTokenCount": 440,
+          "candidatesTokenCount": 41,
+          "totalTokenCount": 481,
+          "promptTokensDetails": [
+            {
+              "modality": "TEXT",
+              "tokenCount": 440
+            }
+          ],
+          "serviceTier": "standard"
+        },
+        "modelVersion": "gemini-3.1-flash-lite",
+        "responseId": "OiEza8KwF4-i694Pk_f5iAY"
+      }
+    },
+    {
+      "status": "success",
+      "layer": "application",
+      "component": "inventory-service",
+      "cause": "Connection refused due to service unavailability",
+      "model": "gemini-3.1-flash-lite",
+      "elapsed_seconds": 0.862853541970253,
+      "input_tokens": 429,
+      "output_tokens": 36,
+      "failure": null,
+      "raw_output": {
+        "candidates": [
+          {
+            "content": {
+              "parts": [
+                {
+                  "text": "{\n  \"layer\": \"application\",\n  \"component_id\": \"inventory-service\",\n  \"cause\": \"Connection refused due to service unavailability\"\n}",
+                  "thoughtSignature": "ErYBCrMBAVjVB3t/nEDEC181+eAfnakvuYRXGIhN5smbnM87MUjYsJ5z18ylDzwpSEMruPzfKg3g3MZIs/g1K/KZyRc0rKr+Yp+LAlnU6TO4JOdqxUMp3UDGLn5shupxvMWMik59LGZ67BZ+vtWe7id8T+TyZ8yKkIweBg73K8a4MmtMRBmgBBIcAkhXoQao8h2V9tlbiPd5D4dz0h5KjQ9QPtnxQziANO/LHM9pveNUjanBc4M8ccs="
+                }
+              ],
+              "role": "model"
+            },
+            "finishReason": "STOP",
+            "index": 0
+          }
+        ],
+        "usageMetadata": {
+          "promptTokenCount": 429,
+          "candidatesTokenCount": 36,
+          "totalTokenCount": 465,
+          "promptTokensDetails": [
+            {
+              "modality": "TEXT",
+              "tokenCount": 429
+            }
+          ],
+          "serviceTier": "standard"
+        },
+        "modelVersion": "gemini-3.1-flash-lite",
+        "responseId": "OyEza5_LBrHB694Pibe1oQI"
+      }
+    },
+    {
+      "status": "success",
+      "layer": "application",
+      "component": "inventory-1",
+      "cause": "Upstream timeout resulting in downstream 5xx errors in the gateway and orders services",
+      "model": "gemini-3.1-flash-lite",
+      "elapsed_seconds": 0.9208253750111908,
+      "input_tokens": 554,
+      "output_tokens": 46,
+      "failure": null,
+      "raw_output": {
+        "candidates": [
+          {
+            "content": {
+              "parts": [
+                {
+                  "text": "{\n  \"layer\": \"application\",\n  \"component_id\": \"inventory-1\",\n  \"cause\": \"Upstream timeout resulting in downstream 5xx errors in the gateway and orders services\"\n}",
+                  "thoughtSignature": "ErcBCrQBAVjVB3vQDVKH5jKDADz9FqoQTQkC01s0XM2/3HvGcl0y6N1UDpgPPTyA/dVYJIKKgIHXqzxMJjDsyTrtA4pBt9J7DH42tZhfWMxmzHBVrPf3ETxRcIOgCH64z6L2CG05S4MAHxbI692g4QDWtRFtbS3u7Ez0vuFE6LzR1JSOFmcuTVgu7a1Gj73Yt6/yxspSMOZPOLLHuirEBT3FrpR0PWhpunjluB/zcqvikBFu4nr8BCVm"
+                }
+              ],
+              "role": "model"
+            },
+            "finishReason": "STOP",
+            "index": 0
+          }
+        ],
+        "usageMetadata": {
+          "promptTokenCount": 554,
+          "candidatesTokenCount": 46,
+          "totalTokenCount": 600,
+          "promptTokensDetails": [
+            {
+              "modality": "TEXT",
+              "tokenCount": 554
+            }
+          ],
+          "serviceTier": "standard"
+        },
+        "modelVersion": "gemini-3.1-flash-lite",
+        "responseId": "OyEza8q6PLy14t4P_dGb-Ao"
+      }
+    },
+    {
+      "status": "success",
+      "layer": "database",
+      "component": "microservices-lab-sqlite",
+      "cause": "Database connection pool exhaustion due to all connections being checked out",
+      "model": "gemini-3.1-flash-lite",
+      "elapsed_seconds": 120.01378999999724,
+      "input_tokens": 424,
+      "output_tokens": 44,
+      "failure": null,
+      "raw_output": {
+        "candidates": [
+          {
+            "content": {
+              "parts": [
+                {
+                  "text": "{\n  \"layer\": \"database\",\n  \"component_id\": \"microservices-lab-sqlite\",\n  \"cause\": \"Database connection pool exhaustion due to all connections being checked out\"\n}",
+                  "thoughtSignature": "ErcBCrQBAVjVB3uEZ/+DvfWHyJLO1jubmElYpsqcOEEc/A9F4KNu29XmYYj5Yv4GhNVtRKRcre20A7XGAdEOrrEhdzA/XCrX5KoejDe+bz3xxB4wod/uaG44WwNq2U33FyRxu2lfvGsPUfXxp/cJDoJbg448ISHYtNZL2PwfeIMacbp7Kb4eXdNjWbcB4+vrC8PqdgeoXDCtT2XSAFKsqRIBHrmQtAj1NnHgIzWLrWWHxY+43bzQpVnF"
+                }
+              ],
+              "role": "model"
+            },
+            "finishReason": "STOP",
+            "index": 0
+          }
+        ],
+        "usageMetadata": {
+          "promptTokenCount": 424,
+          "candidatesTokenCount": 44,
+          "totalTokenCount": 468,
+          "promptTokensDetails": [
+            {
+              "modality": "TEXT",
+              "tokenCount": 424
+            }
+          ],
+          "serviceTier": "standard"
+        },
+        "modelVersion": "gemini-3.1-flash-lite",
+        "responseId": "PCEza5P5Ndii694Pj_XBkQU"
+      }
+    },
+    {
+      "status": "success",
+      "layer": "application",
+      "component": "orders-service",
+      "cause": "Connection refused at 127.0.0.1:8001 indicating the service is down or unresponsive",
+      "model": "gemini-3.1-flash-lite",
+      "elapsed_seconds": 0.9414646669756621,
+      "input_tokens": 430,
+      "output_tokens": 55,
+      "failure": null,
+      "raw_output": {
+        "candidates": [
+          {
+            "content": {
+              "parts": [
+                {
+                  "text": "{\n  \"layer\": \"application\",\n  \"component_id\": \"orders-service\",\n  \"cause\": \"Connection refused at 127.0.0.1:8001 indicating the service is down or unresponsive\"\n}",
+                  "thoughtSignature": "ErcBCrQBAVjVB3tOFWpvdnq7vk6ZDZC4bBg1IBOzWbnk9lA0K5Vo21c7Z57IU5XqdzZfUDUBu1lhHxHmprC6BBWhSX1OPJgI19xiWaRaC3bKOscb6Hyke23kjWub5AfnCWxUTfxcuHuIulShDCxplH6RX/Ata2LEEJSmCOE9eChoNyfMd4Chf065KQZdK/SejQJrusXfZkWUp7DxljnhlVTR79zli4MuH4MmWlEhTmeIU06ALy9qR5Ry"
+                }
+              ],
+              "role": "model"
+            },
+            "finishReason": "STOP",
+            "index": 0
+          }
+        ],
+        "usageMetadata": {
+          "promptTokenCount": 430,
+          "candidatesTokenCount": 55,
+          "totalTokenCount": 485,
+          "promptTokensDetails": [
+            {
+              "modality": "TEXT",
+              "tokenCount": 430
+            }
+          ],
+          "serviceTier": "standard"
+        },
+        "modelVersion": "gemini-3.1-flash-lite",
+        "responseId": "tCEza-miO7q24t4PlorduQ8"
+      }
+    },
+    {
+      "status": "success",
+      "layer": "application",
+      "component": "gateway-1",
+      "cause": "Upstream timeout when communicating with the orders service",
+      "model": "gemini-3.1-flash-lite",
+      "elapsed_seconds": 0.9011247081216425,
+      "input_tokens": 429,
+      "output_tokens": 39,
+      "failure": null,
+      "raw_output": {
+        "candidates": [
+          {
+            "content": {
+              "parts": [
+                {
+                  "text": "{\n  \"layer\": \"application\",\n  \"component_id\": \"gateway-1\",\n  \"cause\": \"Upstream timeout when communicating with the orders service\"\n}",
+                  "thoughtSignature": "ErcBCrQBAVjVB3sK9HwJCwpQ/393JeWCxwnw7t4Yht1aOhZVKU2Ui47xty3aIkgFHMCiBAgEjBSUs/RMV5PoBP37Oq9UQBYYDgzclBKgvzCQilhrOXWBhHA5hdxVXUD8GAE0m0j5d+/B9vE7iv8/yQ5vDeh9afHLoSHT9GOqm3+wFE28dk5Hge/JUUBlT/R10nLyM4q7QOOrdI28BFQD4gP69gkECdHexkxtx8FB1TszoVl4YJYvMsX5"
+                }
+              ],
+              "role": "model"
+            },
+            "finishReason": "STOP",
+            "index": 0
+          }
+        ],
+        "usageMetadata": {
+          "promptTokenCount": 429,
+          "candidatesTokenCount": 39,
+          "totalTokenCount": 468,
+          "promptTokensDetails": [
+            {
+              "modality": "TEXT",
+              "tokenCount": 429
+            }
+          ],
+          "serviceTier": "standard"
+        },
+        "modelVersion": "gemini-3.1-flash-lite",
+        "responseId": "tSEza5epOOaj694PkJzDoQw"
+      }
+    },
+    {
+      "status": "success",
+      "layer": "application",
+      "component": "orders-1",
+      "cause": "Database connection pool exhaustion leading to request timeout",
+      "model": "gemini-3.1-flash-lite",
+      "elapsed_seconds": 0.8770569171756506,
+      "input_tokens": 424,
+      "output_tokens": 38,
+      "failure": null,
+      "raw_output": {
+        "candidates": [
+          {
+            "content": {
+              "parts": [
+                {
+                  "text": "{\n  \"layer\": \"application\",\n  \"component_id\": \"orders-1\",\n  \"cause\": \"Database connection pool exhaustion leading to request timeout\"\n}",
+                  "thoughtSignature": "ErcBCrQBAVjVB3uszU+WP9ABWg8uHs+QoIMXeh2TJHbpoANPE5kp37ErFHRfwXH1D2doMYF9zX0dnr06HzqE1TIBus12ws4x26AseQY4uK2pMXElGzHkOWqtCURjYD6tdfrZ3vAlUcBvkBBK5lRJnbz0crkUgYnMoRRRH9AU2nnE/BhVoOlC2vNK6luT9ZuqVxtJUD4Pf9GX6iS+fCk31P+X3UWYj8E0gODPFuLf667fGeeo2bE/IIyF"
+                }
+              ],
+              "role": "model"
+            },
+            "finishReason": "STOP",
+            "index": 0
+          }
+        ],
+        "usageMetadata": {
+          "promptTokenCount": 424,
+          "candidatesTokenCount": 38,
+          "totalTokenCount": 462,
+          "promptTokensDetails": [
+            {
+              "modality": "TEXT",
+              "tokenCount": 424
+            }
+          ],
+          "serviceTier": "standard"
+        },
+        "modelVersion": "gemini-3.1-flash-lite",
+        "responseId": "tiEza-3ZMsCk694P2Zrb4Q0"
+      }
+    },
+    {
+      "status": "success",
+      "layer": "vm_guest_os",
+      "component": "vm-worker-08",
+      "cause": "Host CPU saturation leading to Redis client timeouts",
+      "model": "gemini-3.1-flash-lite",
+      "elapsed_seconds": 0.8644663749728352,
+      "input_tokens": 415,
+      "output_tokens": 45,
+      "failure": null,
+      "raw_output": {
+        "candidates": [
+          {
+            "content": {
+              "parts": [
+                {
+                  "text": "{\n  \"layer\": \"vm_guest_os\",\n  \"component_id\": \"vm-worker-08\",\n  \"cause\": \"Host CPU saturation leading to Redis client timeouts\"\n}",
+                  "thoughtSignature": "ErcBCrQBAVjVB3tq8eQ/Tv0nB+mSjItbSJcFX9FdP0mGMx1ZaSLp3Vz8ReoKoTNx81DS5++GCW0Ccc2wWKUUcBRBf76KD5+x+luu3DiSHQHtg/56HNDAAJ5DpLwIBwMv3fMyuXsFmLX9oxrIWC+QCE2t+n5fpx0K7kKywouwomANTKIbXBeiMqcopDwlqZ2f12caYrHyHu22Lal9DiGNxMSHtsRgkL4kG0/szMmfV8PYiKlF2sBpn+Qs"
+                }
+              ],
+              "role": "model"
+            },
+            "finishReason": "STOP",
+            "index": 0
+          }
+        ],
+        "usageMetadata": {
+          "promptTokenCount": 415,
+          "candidatesTokenCount": 45,
+          "totalTokenCount": 460,
+          "promptTokensDetails": [
+            {
+              "modality": "TEXT",
+              "tokenCount": 415
+            }
+          ],
+          "serviceTier": "standard"
+        },
+        "modelVersion": "gemini-3.1-flash-lite",
+        "responseId": "tyEza7noK-Wy694PvrDA8As"
+      }
+    },
+    {
+      "status": "success",
+      "layer": "database",
+      "component": "splitwise-sqlite",
+      "cause": "Database connection pool exhaustion leading to lock contention and OperationalError",
+      "model": "gemini-3.1-flash-lite",
+      "elapsed_seconds": 0.9254232498351485,
+      "input_tokens": 3292,
+      "output_tokens": 42,
+      "failure": null,
+      "raw_output": {
+        "candidates": [
+          {
+            "content": {
+              "parts": [
+                {
+                  "text": "{\n  \"layer\": \"database\",\n  \"component_id\": \"splitwise-sqlite\",\n  \"cause\": \"Database connection pool exhaustion leading to lock contention and OperationalError\"\n}",
+                  "thoughtSignature": "ErcBCrQBAVjVB3tDZ4puTx9u6/pn1R3yZCAgapIF+SmiVAQbEpFAxevWHHNZzehqs9O3AmifeVtIAxMd8ZjkYQEiQE6QTgZxpmc6Yl2FSdOm9x7g8NVjWWtjz2pCPSOt9kb/o9SjLZNEk8ZRyCHzrIjq7g5KhCwkr0DpDJjzm4YZYpkORP+IhPKLPjyIgu6un105Aca1Gx4M9kMmaZtE8D/RxnsXp6J0Z9egkHtuNpaxtwbNDNu981Vk"
+                }
+              ],
+              "role": "model"
+            },
+            "finishReason": "STOP",
+            "index": 0
+          }
+        ],
+        "usageMetadata": {
+          "promptTokenCount": 3292,
+          "candidatesTokenCount": 42,
+          "totalTokenCount": 3334,
+          "promptTokensDetails": [
+            {
+              "modality": "TEXT",
+              "tokenCount": 3292
+            }
+          ],
+          "serviceTier": "standard"
+        },
+        "modelVersion": "gemini-3.1-flash-lite",
+        "responseId": "uCEza9foK5Pdg8UPh6G8gAM"
+      }
+    },
+    {
+      "status": "success",
+      "layer": "vm_guest_os",
+      "component": "i-synthetic-vm-pressure",
+      "cause": "Critical memory exhaustion leading to high load and subsequent database operation timeouts",
+      "model": "gemini-3.1-flash-lite",
+      "elapsed_seconds": 1.4369940410833806,
+      "input_tokens": 942,
+      "output_tokens": 50,
+      "failure": null,
+      "raw_output": {
+        "candidates": [
+          {
+            "content": {
+              "parts": [
+                {
+                  "text": "{\n  \"layer\": \"vm_guest_os\",\n  \"component_id\": \"i-synthetic-vm-pressure\",\n  \"cause\": \"Critical memory exhaustion leading to high load and subsequent database operation timeouts\"\n}",
+                  "thoughtSignature": "ErcBCrQBAVjVB3vWnBE9a6KPZVnD3FAZeUmZ4ExPceT1spFjC20O990VZGty45hVMx7LtGcSwjA743BSaw3PBOC8JLiO1YLWivHry/XfuFq85azYVXGR17KBp9J1xHtMXLcwDPlwy2c3mY2Yp3+s+L0NQsg4y3pzB7l/vsL6s9V6L/RaaYNYAVfD/Aj60Mi4ANwV/0jjxzP89ecmFPmL/SX/L8KF32iTcFy7G71hEoOOCf2BNy5YdW+S"
+                }
+              ],
+              "role": "model"
+            },
+            "finishReason": "STOP",
+            "index": 0
+          }
+        ],
+        "usageMetadata": {
+          "promptTokenCount": 942,
+          "candidatesTokenCount": 50,
+          "totalTokenCount": 992,
+          "promptTokensDetails": [
+            {
+              "modality": "TEXT",
+              "tokenCount": 942
+            }
+          ],
+          "serviceTier": "standard"
+        },
+        "modelVersion": "gemini-3.1-flash-lite",
+        "responseId": "uSEza7v6OtWyg8UPmo_l6A4"
+      }
+    },
+    {
+      "status": "success",
+      "layer": "vm_guest_os",
+      "component": "i-synthetic-vm-pressure",
+      "cause": "CPU credit exhaustion leading to high CPU utilization, memory pressure, and subsequent database locking due to application performance degradation.",
+      "model": "gemini-3.1-flash-lite",
+      "elapsed_seconds": 1.3234897500369698,
+      "input_tokens": 3334,
+      "output_tokens": 59,
+      "failure": null,
+      "raw_output": {
+        "candidates": [
+          {
+            "content": {
+              "parts": [
+                {
+                  "text": "{\n  \"layer\": \"vm_guest_os\",\n  \"component_id\": \"i-synthetic-vm-pressure\",\n  \"cause\": \"CPU credit exhaustion leading to high CPU utilization, memory pressure, and subsequent database locking due to application performance degradation.\"\n}",
+                  "thoughtSignature": "ErYBCrMBAVjVB3szFEGYFax3Fjptpw+OoV3M811XO5X2llzwzoYqjWRr8rBnGqqNNGKJHw+ssYh5J+lnZLaQylDlxrZWR/o0J4Xu4qBx95iDAGKHzvY7gR3ALnKcLLXTmS7cbiHriorCiFLgF+U6aAt6fa5DkEDfbVKowkWWGnnBawlsxoMW00dYf4G5JfxuoCeXfS5OsrC4O+Cf0jzbhAGlxJTNVXGQxeCUYSL4DpPf2pKhCQfWbFo="
+                }
+              ],
+              "role": "model"
+            },
+            "finishReason": "STOP",
+            "index": 0
+          }
+        ],
+        "usageMetadata": {
+          "promptTokenCount": 3334,
+          "candidatesTokenCount": 59,
+          "totalTokenCount": 3393,
+          "promptTokensDetails": [
+            {
+              "modality": "TEXT",
+              "tokenCount": 3334
+            }
+          ],
+          "serviceTier": "standard"
+        },
+        "modelVersion": "gemini-3.1-flash-lite",
+        "responseId": "uyEza7SJBPyh4t4P25Ta0Q4"
+      }
+    },
+    {
+      "status": "success",
+      "layer": "database",
+      "component": "splitwise-sqlite",
+      "cause": "Database lock contention during high write volume causing request timeouts and OperationalError",
+      "model": "gemini-3.1-flash-lite",
+      "elapsed_seconds": 1.0249435841105878,
+      "input_tokens": 813,
+      "output_tokens": 44,
+      "failure": null,
+      "raw_output": {
+        "candidates": [
+          {
+            "content": {
+              "parts": [
+                {
+                  "text": "{\n  \"layer\": \"database\",\n  \"component_id\": \"splitwise-sqlite\",\n  \"cause\": \"Database lock contention during high write volume causing request timeouts and OperationalError\"\n}",
+                  "thoughtSignature": "ErcBCrQBAVjVB3vpLQaXYoNZrZfLCvExlnsG6deEyUOh141TfFwtPR5jLe/rw8WJSVY685YY4ux9HT6KxauEtZjr8MbKR+lVhujAW6Qx0u4vpS8pPSiU+LLL++SI5nMi/ds0mRww2SZIDILcPyhNkl3iLozrHVO0kDO+P6WXDmkP7SYSvgjGWrlSebqHV1L4yEFkHWtUd3IdKy41i5EHDIDipS2ZgUidp+EIDBDyhEQD7GdurE9u/OKb"
+                }
+              ],
+              "role": "model"
+            },
+            "finishReason": "STOP",
+            "index": 0
+          }
+        ],
+        "usageMetadata": {
+          "promptTokenCount": 813,
+          "candidatesTokenCount": 44,
+          "totalTokenCount": 857,
+          "promptTokensDetails": [
+            {
+              "modality": "TEXT",
+              "tokenCount": 813
+            }
+          ],
+          "serviceTier": "standard"
+        },
+        "modelVersion": "gemini-3.1-flash-lite",
+        "responseId": "vCEza5O1Fam-4t4P_rfrsA8"
+      }
+    },
+    {
+      "status": "success",
+      "layer": "vm_guest_os",
+      "component": "i-synthetic-disk-full",
+      "cause": "disk space exhaustion causing sqlite3.OperationalError",
+      "model": "gemini-3.1-flash-lite",
+      "elapsed_seconds": 0.9204062500502914,
+      "input_tokens": 505,
+      "output_tokens": 48,
+      "failure": null,
+      "raw_output": {
+        "candidates": [
+          {
+            "content": {
+              "parts": [
+                {
+                  "text": "{\n  \"layer\": \"vm_guest_os\",\n  \"component_id\": \"i-synthetic-disk-full\",\n  \"cause\": \"disk space exhaustion causing sqlite3.OperationalError\"\n}",
+                  "thoughtSignature": "ErYBCrMBAVjVB3uyPox2Gye2ISGWU1qhcCybmw6hB7yWs2pN/u1PJ05CIulEFW0STo+FIQitX5BM5nXM+yURwQ+z0IHib2lfeinAuDE/JnvD3UG58wQejnjeMbGJr3fC8H4zsdaji3FaF3G80TIT8TgEIWk+7I7hloTgzU4+k4XaPfUNZQ/6nb+guzcSYTpT45is16tZgHXGNrPa4SRJxmtQ2PhReMOG7HnarClDFhq/3aeu2u8jmFs="
+                }
+              ],
+              "role": "model"
+            },
+            "finishReason": "STOP",
+            "index": 0
+          }
+        ],
+        "usageMetadata": {
+          "promptTokenCount": 505,
+          "candidatesTokenCount": 48,
+          "totalTokenCount": 553,
+          "promptTokensDetails": [
+            {
+              "modality": "TEXT",
+              "tokenCount": 505
+            }
+          ],
+          "serviceTier": "standard"
+        },
+        "modelVersion": "gemini-3.1-flash-lite",
+        "responseId": "vSEza4_RDK7Rg8UP9aDO8QU"
+      }
+    }
+  ],
+  "scores": {
+    "roottrace": {
+      "scenario_count": 15,
+      "measured_count": 15,
+      "answered_count": 15,
+      "status_counts": {
+        "success": 15,
+        "provider_failure": 0,
+        "missing_response": 0,
+        "not_run": 0,
+        "blocked": 0
+      },
+      "layer_correct": 13,
+      "component_correct": 9,
+      "exact_correct": 9,
+      "layer_accuracy": 0.8666666666666667,
+      "component_accuracy": 0.6,
+      "exact_accuracy": 0.6,
+      "answered_exact_accuracy": 0.6
+    },
+    "gemini": {
+      "scenario_count": 15,
+      "measured_count": 15,
+      "answered_count": 15,
+      "status_counts": {
+        "success": 15,
+        "provider_failure": 0,
+        "missing_response": 0,
+        "not_run": 0,
+        "blocked": 0
+      },
+      "layer_correct": 12,
+      "component_correct": 5,
+      "exact_correct": 5,
+      "layer_accuracy": 0.8,
+      "component_accuracy": 0.3333333333333333,
+      "exact_accuracy": 0.3333333333333333,
+      "answered_exact_accuracy": 0.3333333333333333
+    }
+  }
+}

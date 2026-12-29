@@ -39,6 +39,8 @@ from sqlalchemy import (
     select,
     update,
 )
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.pool import NullPool
 from starlette.concurrency import run_in_threadpool
@@ -48,6 +50,7 @@ from .auth import Login, LoginConfig, acting_name, load_login
 from .blob_store import BlobStore, blob_store_from_env
 from .deployment_correlation import Deployment
 from .fix_pull_request import GitHub, GitHubError, load_github, open_fix
+from .incident_history import History, build_row, history_table, summarize
 from .job_queue import JobQueue
 from .live_intake import MAX_BATCH_BYTES, MAX_BATCH_RECORDS, LiveIntake, app_for_key, load_intake_keys, utc_now
 from .shop_rollback import RollbackError, Shop, carry_out, load_shop, plan
@@ -282,6 +285,8 @@ rollbacks_table = Table(
     Column("approved_at", Text, nullable=False), Column("detail", Text, nullable=False),
 )
 
+incident_history_table = history_table(metadata)
+
 
 def database_engine(database: Path | str) -> Engine:
     """SQLite for a local file path; any SQLAlchemy URL (e.g. ``postgresql+psycopg://...``) otherwise."""
@@ -315,9 +320,6 @@ class JobRepository:
         self.migrate()
 
     def save_deployment(self, record: Deployment) -> None:
-        from sqlalchemy.dialects.postgresql import insert as pg_insert
-        from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-
         # A rollback or redeploy can reuse both version and commit at a different time.
         key = [record.service, record.version, record.commit.lower()]
         identity = hashlib.sha256(json.dumps(key).encode()).hexdigest()
@@ -521,6 +523,45 @@ class JobRepository:
             connection.execute(
                 update(rollbacks_table).where(rollbacks_table.c.incident_key == key).values(state=state, detail=json.dumps(detail))
             )
+
+    def history(self) -> History:
+        """Copy new or changed incidents into the history table, then answer from that table alone."""
+        chosen: dict[str, tuple[bool, str, Artifact]] = {}
+        # shortcut: checks every incident on each request, move this to the end of a job once there are thousands.
+        for item in self.query_artifacts(ArtifactKind.INCIDENT, 0, -1)[0]:
+            if item.payload.get("analysis_outcome") == "no_anomaly_detected":
+                continue
+            # For logs analyzed more than once, an explained result wins.
+            rank = (item.payload.get("analysis_outcome") == "rca_reported", item.artifact_id, item)
+            key = str(item.payload.get("incident_id") or item.artifact_id)
+            if key not in chosen or rank[:2] > chosen[key][:2]:
+                chosen[key] = rank
+        with self.engine.connect() as connection:
+            saved = {str(row[0]): row[1] for row in connection.execute(
+                select(artifacts_table.c.job_id, func.count()).group_by(artifacts_table.c.job_id)
+            )}
+            known = {str(row.incident_key): str(row.source) for row in connection.execute(select(incident_history_table))}
+            finished = {
+                str(row.incident_key): {"state": str(row.state), "detail": json.loads(str(row.detail))}
+                for row in connection.execute(select(rollbacks_table).where(rollbacks_table.c.state.in_(("recovered", "not_recovered"))))
+            }
+        for key, (_, _, incident) in chosen.items():
+            rollback = finished.get(key)
+            # A report or event saved after the incident changes the count, so the row is built again.
+            source = f"{incident.artifact_id} {saved.get(incident.job_id)} {rollback['state'] if rollback else ''}"
+            if known.get(key) == source:
+                continue
+            if rollback:
+                rollback["finished_at"] = cast(dict[str, object], rollback["detail"]).get("finished_at")
+            items, ids = self.artifacts(incident.job_id), set(cast(list[str], incident.payload.get("event_ids") or []))
+            report = next((i.payload for i in items if i.kind is ArtifactKind.REPORT and i.payload.get("incident_id") == key), None)
+            events = [i.payload for i in items if i.kind is ArtifactKind.EVENT and i.payload.get("event_id") in ids]
+            values = {"artifact_id": incident.artifact_id, "source": source, **build_row(incident.payload, report, events, rollback)}
+            statement = pg_insert(incident_history_table) if self.engine.dialect.name == "postgresql" else sqlite_insert(incident_history_table)
+            with self.engine.begin() as connection:
+                connection.execute(statement.values(incident_key=key, **values).on_conflict_do_update(index_elements=["incident_key"], set_=values))
+        with self.engine.connect() as connection:
+            return summarize(connection, incident_history_table)
 
     def create(self, payload: dict[str, object]) -> Job:
         now, job_id = datetime.now(UTC), str(uuid4())
@@ -959,6 +1000,11 @@ def create_app(
         response.offset, response.limit = offset, min(limit, 100)
         return response
 
+    @app.get("/api/v1/history", response_model=History)
+    def incident_history() -> History:
+        """The most common causes, how often each fix worked and how long recovery took."""
+        return repository.history()
+
     @app.get("/api/v1/incidents/{incident_id}", response_model=Artifact)
     def incident_detail(incident_id: str) -> Artifact:
         incident = repository.artifact(ArtifactKind.INCIDENT, incident_id)
@@ -1036,6 +1082,7 @@ def create_app(
             except Exception as error:  # the attempt must never stay "running"
                 logger.error("shop_rollback_failed", error_type=type(error).__name__)
                 state, detail = "not_recovered", {"message": "The rollback stopped unexpectedly. Check the shop now."}
+            detail["finished_at"] = datetime.now(UTC).isoformat()  # before saving, which can need several tries
             for wait in (1, 4, 10, 0):  # the shop has already changed, so a busy database must not lose the result
                 try:
                     repository.finish_rollback(key, state, detail)

@@ -113,6 +113,38 @@ def test_main_rca_may_name_the_application_as_root_cause(
     assert report["root_cause_component"]["component_id"] == "splitwise-api"
 
 
+REFUSED = "call to payment-api failed: connection refused; orders_service_unavailable"
+
+
+@pytest.mark.parametrize(("root", "message", "cites_error", "accepted"), [
+    ({"component_id": "payment-api"}, REFUSED, True, True),  # it crashed, so it logged nothing itself
+    ({"component_id": "orders"}, REFUSED, True, True),
+    ({"component_id": "payment"}, REFUSED, True, False),  # only a part of the name
+    ({"component_id": "inventory"}, REFUSED, True, False),  # named nowhere
+    ({"component_id": "payment-api"}, REFUSED, False, False),  # the error that names it is not cited
+    ({"component_id": "payment-api", "kind": "vm", "layer": "vm_guest_os"}, REFUSED, True, False),
+])
+def test_a_failed_service_without_logs_can_be_the_cause_only_when_a_cited_error_names_it(
+    monkeypatch: pytest.MonkeyPatch, scripted_jcode: Any, agents_for: Any, root: dict[str, str], message: str, cites_error: bool, accepted: bool
+) -> None:
+    events = (
+        event("app-plain", Layer.APPLICATION, 60, "HTTP 503 on POST /pay", service="checkout"),
+        event("app-refused", Layer.APPLICATION, 61, message, service="checkout"),
+    )
+    cause = {"kind": "service", "layer": "application", **root}
+
+    class CalledService(scripted_jcode):  # type: ignore[misc, valid-type]
+        def respond(self, prompt: str) -> str:
+            report = json.loads(super().respond(prompt))
+            report.update(root_cause_layer=cause["layer"], root_cause_component=cause)
+            report["evidence"] = [{"evidence_id": "e", "kind": "event", "reference_id": "app-refused" if cites_error else "app-plain"}]
+            return json.dumps(report)
+
+    result = run(monkeypatch, events, agents_for(CalledService()))
+    reports = artifacts(result, ArtifactKind.REPORT)
+    assert [item["root_cause_component"]["component_id"] for item in reports] == ([root["component_id"]] if accepted else [])
+
+
 def test_incidents_without_application_events_keep_the_existing_insufficient_evidence_rule(
     monkeypatch: pytest.MonkeyPatch, scripted_jcode: Any, agents_for: Any
 ) -> None:
