@@ -40,7 +40,7 @@ def save(
 
 def roll_back(repository: JobRepository, key: str, state: str, commit: str, deployed_at: str) -> None:
     assert repository.claim_rollback(key, "Asha")
-    repository.finish_rollback(key, state, {"change": {"commit": commit, "deployed_at": deployed_at}})
+    repository.finish_rollback(key, state, {"change": {"commit": commit, "deployed_at": deployed_at}, "finished_at": "2026-12-28T18:30:00+00:00"})
 
 
 @pytest.fixture
@@ -116,6 +116,19 @@ def test_repeated_analysis_counts_once_and_a_later_rollback_updates_the_row(repo
     repository.finish_rollback("one", "recovered", {"change": {"commit": "a" * 40, "deployed_at": "2026-12-28T18:09:00Z"}})
     after = history(repository, tmp_path)
     assert after["incidents"] == 1 and after["fixes"][0]["recovered"] == 1
+
+
+def test_late_reports_fractions_and_missing_ids_are_handled(repository: JobRepository, tmp_path: Path) -> None:
+    job = repository.create({}).job_id
+    incident = {"incident_id": "one", "time_window": {"start": "2026-12-28T18:10:00Z"}, "analysis_outcome": "rca_reported"}
+    repository.save_artifact(job, ArtifactKind.INCIDENT, incident)
+    assert history(repository, tmp_path)["explained"] == 0
+    repository.save_artifact(job, ArtifactKind.REPORT, {"incident_id": "one", "probable_root_cause": "Found later"})
+    for _ in range(2):  # two incidents without an ID are still two
+        repository.save_artifact(job, ArtifactKind.INCIDENT, {"timestamp": "2026-12-28T18:10:00.500000Z"})
+    found = history(repository, tmp_path)
+    assert (found["incidents"], found["explained"]) == (3, 1)
+    assert [row["cause"] for row in found["recent"]] == [None, None, "Found later"], "newest first, also within one second"
 
 
 @pytest.mark.parametrize(("message", "name"), [

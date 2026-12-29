@@ -466,7 +466,6 @@ class JobRepository:
         return True
 
     def finish_rollback(self, key: str, state: str, detail: Mapping[str, object]) -> None:
-        detail = {**detail, "finished_at": datetime.now(UTC).isoformat()}
         with self.engine.begin() as connection:
             connection.execute(
                 update(rollbacks_table).where(rollbacks_table.c.incident_key == key).values(state=state, detail=json.dumps(detail))
@@ -481,10 +480,13 @@ class JobRepository:
                 continue
             # For logs analyzed more than once, an explained result wins.
             rank = (item.payload.get("analysis_outcome") == "rca_reported", item.artifact_id, item)
-            key = str(item.payload.get("incident_id"))
+            key = str(item.payload.get("incident_id") or item.artifact_id)
             if key not in chosen or rank[:2] > chosen[key][:2]:
                 chosen[key] = rank
         with self.engine.connect() as connection:
+            saved = {str(row[0]): row[1] for row in connection.execute(
+                select(artifacts_table.c.job_id, func.count()).group_by(artifacts_table.c.job_id)
+            )}
             known = {str(row.incident_key): str(row.source) for row in connection.execute(select(incident_history_table))}
             finished = {
                 str(row.incident_key): {"state": str(row.state), "detail": json.loads(str(row.detail))}
@@ -492,7 +494,8 @@ class JobRepository:
             }
         for key, (_, _, incident) in chosen.items():
             rollback = finished.get(key)
-            source = f"{incident.artifact_id} {rollback['state'] if rollback else ''}"
+            # A report or event saved after the incident changes the count, so the row is built again.
+            source = f"{incident.artifact_id} {saved.get(incident.job_id)} {rollback['state'] if rollback else ''}"
             if known.get(key) == source:
                 continue
             if rollback:
@@ -1025,6 +1028,7 @@ def create_app(
             except Exception as error:  # the attempt must never stay "running"
                 logger.error("shop_rollback_failed", error_type=type(error).__name__)
                 state, detail = "not_recovered", {"message": "The rollback stopped unexpectedly. Check the shop now."}
+            detail["finished_at"] = datetime.now(UTC).isoformat()  # before saving, which can need several tries
             for wait in (1, 4, 10, 0):  # the shop has already changed, so a busy database must not lose the result
                 try:
                     repository.finish_rollback(key, state, detail)

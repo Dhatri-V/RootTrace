@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel
@@ -100,8 +100,10 @@ def build_row(incident: Payload, report: Payload | None, events: Iterable[Payloa
     if rollback and recovered and rollback.get("finished_at") and change.get("deployed_at"):
         began = min((_time(item["timestamp"]) for item in errors if _time(item["timestamp"]) >= _time(change["deployed_at"])), default=None)
         seconds = (_time(rollback["finished_at"]) - began).total_seconds() if began else None
+    started = (incident.get("time_window") or {}).get("start") or incident.get("timestamp")
     return {
-        "occurred_at": str((incident.get("time_window") or {}).get("start") or incident.get("timestamp") or ""),
+        # One fixed form, so that sorting the text sorts the times.
+        "occurred_at": _time(started).astimezone(UTC).isoformat(timespec="microseconds") if started else "",
         "service": service, "layer": (report or {}).get("root_cause_layer"),
         # Sorted first, so that a tie always gives the same name.
         "error": max(sorted(named), key=named.__getitem__) if named else None,
