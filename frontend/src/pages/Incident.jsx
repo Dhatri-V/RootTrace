@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, useLoad } from "../api.js";
+import { printReport } from "../print.js";
 import { Bars, clock, Columns, day, Legend, Lines, Split } from "../charts.jsx";
 import {
   activity,
@@ -222,10 +223,28 @@ export default function Incident({ id, overview }) {
           </p>
           <h1>{row.title}</h1>
         </div>
-        <a className="quiet" href={`/ui/#/incidents/${encodeURIComponent(id)}`}>
-          Full report
-        </a>
+        <div className="head-actions">
+          <a className="quiet" href={`/ui/#/incidents/${encodeURIComponent(id)}`}>
+            Full report
+          </a>
+          <button
+            type="button"
+            className="button"
+            disabled={!repair.data && !repair.error}
+            onClick={() =>
+              printReport(
+                `RootTrace ${row.service || "incident"} ${new Date(row.at ?? Date.now()).toLocaleDateString("en-CA")}`,
+              )
+            }
+          >
+            Download PDF
+          </button>
+        </div>
       </div>
+      <p className="paper-only">
+        The cause is the AI’s best explanation of the log records below. It is not a confirmed fact. Fixes need an
+        engineer’s approval.
+      </p>
       <div className="tiles">
         <Tile
           label="Root cause"
@@ -365,7 +384,12 @@ export default function Incident({ id, overview }) {
             ) : repair.error ? (
               <Failure error={repair.error} retry={repair.refresh} />
             ) : (
-              <Loading />
+              <>
+                <Loading />
+                <p className="center">
+                  <small>Asking the shop on AWS. This can take a few seconds.</small>
+                </p>
+              </>
             )}
           </Card>
           <Card
