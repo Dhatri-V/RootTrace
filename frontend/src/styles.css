@@ -1392,3 +1392,72 @@ details p {
 .notice a {
   text-decoration: underline;
 }
+
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.center {
+  text-align: center;
+}
+.paper-only {
+  display: none;
+}
+
+/* The PDF report: this page at a fixed width, without controls, scaled to fit A4. */
+@page {
+  size: A4;
+  margin: 10mm;
+}
+.paper body {
+  width: 1000px;
+  background: none;
+}
+.paper #root,
+.paper .paper-only {
+  display: block;
+}
+.paper :is(.side, .bar, .skip, .head-actions, .evidence-tools, .approve, .card > header button, .more) {
+  display: none;
+}
+.paper main {
+  padding: 0;
+}
+.paper .tiles {
+  grid-template-columns: repeat(5, 1fr);
+}
+.paper .tiles .tile:last-child {
+  grid-column: auto;
+}
+.paper .nodes {
+  flex-wrap: nowrap;
+}
+.paper .edge {
+  flex-shrink: 1;
+  min-width: 40px;
+}
+.paper .story {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.paper .two-one {
+  grid-template-columns: minmax(0, 2fr) minmax(320px, 1fr);
+}
+.paper .scroll {
+  max-height: none;
+  overflow: visible;
+}
+.paper code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.paper :is(.card, .tiles, tr):not(:has(.logs)) {
+  break-inside: avoid;
+}
+@media print {
+  .paper {
+    zoom: 0.715;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+}

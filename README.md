@@ -108,6 +108,7 @@ Specialist observations, hypotheses, components, time ranges, and evidence are v
 - JCode CLI with a Qwen-compatible specialist runtime (`A1`/`A2`/`A3`) and a Google Gemini main-RCA agent
 - Python RAG/retrieval, orchestration, incident grouping, and cross-layer correlation components
 - React dashboard (`/app/`, source in `frontend/`), the classic HTML/CSS/JS console (`/ui/`), plus Streamlit and Plotly for the optional local dashboard
+- **Download PDF** on an incident prints that page as an A4 report through the browser, without extra software
 - pytest, Ruff, and mypy for validation
 
 Running the project does **not** require Docker, containers, or Node.js: the built dashboard is committed in `backend/src/cloudrca_backend/console/`. Only changing the dashboard needs Node.js 22.13 or newer; see `docs/development.md`.
